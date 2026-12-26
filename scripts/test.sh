@@ -1,29 +1,33 @@
 #!/bin/zsh
-# Compiles the real models and views with each test entry point and runs it.
-#   tests/ActivitiesTests.swift  island models
-#   tests/StatsTests.swift       what the anonymous count sends
-#   tests/LightTests.swift       the living light: timing, drawing, clean up
-#   tests/RecentTests.swift     clipboard, undo, tips, meeting glance
-#   tests/NotesTests.swift      floating notes: nothing is lost on the way to Apple Notes
-#   tests/SpacesTests.swift     which desktops the grid shows, and the keys that reach them
-#   tests/ShelfTests.swift      dropping temporary files and pictures, and screens above the island
-#   tests/SecondPlayerTests.swift  music and a browser at once: which row shows, and what may be sent
-#   tests/GlassTests.swift      the island keeps its Liquid Glass when a tab is clicked
-#   tests/DropTests.swift        Veylit Drop: wire formats, crypto (checked
-#                                against OpenSSL), end-to-end transfers to a
-#                                simulated Windows receiver, link server, OBEX
-#   tests/QuickShareTests.swift  Drop to Android: messages checked against Google's
-#                                protobuf definitions, transfers to a simulated phone
-set -eu
+# Build the library once, then link each suite as a separate test process.
+# Pass test names as arguments to run a subset. No live devices required.
+set -euo pipefail
+setopt extendedglob
 cd "$(dirname "$0")/.."
-TEST_DIR=$(mktemp -d /tmp/veylit-tests.XXXXXX)
+mkdir -p build/cache
+TEST_DIR=$(mktemp -d "$PWD/build/tests.XXXXXX")
 trap 'rm -rf "$TEST_DIR"' EXIT
-SOURCES=($(ls src/*.swift | grep -v '/main.swift$'))
-for t in ActivitiesTests DropTests StatsTests LightTests RecentTests NotesTests QuickShareTests SpacesTests ShelfTests SecondPlayerTests GlassTests; do
-  mkdir -p "$TEST_DIR/$t"
-  cp "tests/$t.swift" "$TEST_DIR/$t/main.swift"
+SOURCES=(src/*.swift~src/main.swift)
+FLAGS=(-swift-version 5 -module-cache-path "$PWD/build/cache" -target "$(uname -m)-apple-macosx14.0")
+SUITES=(SecurityTests NotesTests ShelfTests ActivitiesTests RecentTests LightTests SpacesTests SecondPlayerTests DropTests QuickShareTests)
+# GlassTests measures the island on the actual display. Run it explicitly.
+if (( $# )); then SUITES=("$@"); fi
+
+echo "==> Building test module"
+xcrun swiftc "$FLAGS[@]" -O -whole-module-optimization -num-threads 4 -parse-as-library -enable-testing -module-name Veylit \
+  -emit-module -emit-module-path "$TEST_DIR/Veylit.swiftmodule" -emit-library -static \
+  -o "$TEST_DIR/libVeylit.a" "$SOURCES[@]"
+failed=0
+for t in "$SUITES[@]"; do
+  [[ "$t" == [A-Za-z]##Tests && -f "tests/$t.swift" ]] || { echo "Unknown test name: $t"; exit 1; }
   echo "==> $t"
-  swiftc -O -swift-version 5 -module-name Veylit -target "$(uname -m)-apple-macosx14.0" \
-    $SOURCES "$TEST_DIR/$t/main.swift" -o "$TEST_DIR/$t/run" 2>&1 | grep -E "error" || true
-  "$TEST_DIR/$t/run"
+  mkdir -p "$TEST_DIR/$t"
+  { echo '@testable import Veylit'; cat "tests/$t.swift"; } > "$TEST_DIR/$t/main.swift"
+  if ! xcrun swiftc "$FLAGS[@]" -O -I "$TEST_DIR" -L "$TEST_DIR" -lVeylit \
+    "$TEST_DIR/$t/main.swift" -o "$TEST_DIR/$t/VeylitLocal$t"; then
+    failed=1
+    continue
+  fi
+  "$TEST_DIR/$t/VeylitLocal$t" || failed=1
 done
+exit "$failed"

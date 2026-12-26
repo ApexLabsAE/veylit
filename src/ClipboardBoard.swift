@@ -11,7 +11,7 @@ struct ClipboardTray: View {
 
     var body: some View {
         let model = ClipboardModel.shared
-        let items = model.filtered
+        let items = Activities.shared.privacy ? [] : model.filtered
         let chosen = items.indices.contains(model.selection) ? items[model.selection] : nil
         VStack(spacing: 0) {
             searchRow
@@ -34,7 +34,7 @@ struct ClipboardTray: View {
         .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
         .padding(.top, 20)
         .scaleEffect(model.visible ? 1 : 0.96)
-        .opacity(model.visible ? 1 : 0)
+        .opacity(model.visible && !Activities.shared.privacy ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
         .foregroundStyle(Ink.primary)

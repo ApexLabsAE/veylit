@@ -51,7 +51,7 @@ final class LiveCenter: NSObject, UNUserNotificationCenterDelegate {
     var permission = "Notifications are off until you turn them on."
     var bridgeStatus = "Mirrors visible banners only. Needs Accessibility permission."
     /// Ongoing activities: iPhone Live Activities macOS shows in the menu bar,
-    /// and ones pushed by Shortcuts automations (veylit://activity).
+    /// and ones pushed by Shortcuts automations (veylit-local://activity).
     var activities: [LiveActivity] = []
 
     @ObservationIgnored private var visibleWork: DispatchWorkItem?
@@ -66,7 +66,7 @@ final class LiveCenter: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var lastPermissionRefresh = Date.distantPast
 
     private var center: UNUserNotificationCenter? {
-        Bundle.main.bundleIdentifier == "app.veylit.mac" ? UNUserNotificationCenter.current() : nil
+        Bundle.main.bundleIdentifier == "ae.apexlabs.veylit.local" ? UNUserNotificationCenter.current() : nil
     }
 
     func start() {
@@ -97,7 +97,7 @@ final class LiveCenter: NSObject, UNUserNotificationCenterDelegate {
         withAnimation(Motion.pick(Motion.morph)) { activities.removeAll { $0.id == id } }
     }
 
-    /// veylit://activity?id=…&app=…&title=…&detail=…&progress=0.4&symbol=car.fill (and &end=1 to finish)
+    /// veylit-local://activity?id=…&app=…&title=…&detail=…&progress=0.4&symbol=car.fill (and &end=1 to finish)
     func receiveActivity(_ url: URL) {
         guard P.bool("allowLocalAlerts", false),
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }

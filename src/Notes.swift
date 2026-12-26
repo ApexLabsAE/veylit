@@ -125,14 +125,20 @@ enum AppleNotes {
     enum Failure: Error { case refused, failed }
 
     /// Runs outside Veylit, so a slow answer or an unanswered permission question never freezes the app.
-    static func ask<T: Decodable>(_ args: [String], as: T.Type) async throws -> T {
+    static func ask<T: Decodable>(_ args: [String], input: Data? = nil, as: T.Type) async throws -> T {
         await wake()
         return try await Task.detached(priority: .userInitiated) {
             let p = Process(), out = Pipe(), err = Pipe()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
             p.arguments = ["-l", "JavaScript", "-e", script] + args
-            p.standardOutput = out; p.standardError = err
+            // Pass note bodies over stdin, never through filenames, argv or temporary HTML.
+            let pipe = Pipe()
+            p.standardOutput = out; p.standardError = err; p.standardInput = pipe
             do { try p.run() } catch { throw Failure.failed }
+            do {
+                defer { try? pipe.fileHandleForWriting.close() }
+                if let input { try pipe.fileHandleForWriting.write(contentsOf: input) }
+            } catch { throw Failure.failed }
             let data = out.fileHandleForReading.readDataToEndOfFile()
             let problem = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             p.waitUntilExit()
@@ -154,7 +160,6 @@ enum AppleNotes {
 
     private static let script = """
     ObjC.import('Foundation')
-    const read = p => ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(p, 4, null))
     // The shape and words of a note, without the picture data, to tell if it changed.
     const sign = h => (h || '').replace(/<(\\/?\\w+)[^>]*>/g, '<$1>').replace(/\\s+/g, '')
     const bins = ['Recently Deleted', 'Récemment supprimés', 'Suppressions récentes', 'Zuletzt gelöscht', 'Eliminados', 'Eliminado', 'Eliminati di recente', 'Apagadas', 'Recent verwijderd', '最近削除した項目', '最近删除', '최근 삭제된 항목']
@@ -171,12 +176,13 @@ enum AppleNotes {
         const n = N.notes.byId(a[1]), locked = n.passwordProtected()
         return JSON.stringify({ body: locked ? '' : n.body(), attachments: n.attachments.length, shared: n.shared(), locked })
       }
-      const html = read(a[2])
+      const bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+      const [html, previous] = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding)))
       if (a[1]) {
         const n = N.notes.byId(a[1])
         let now; try { now = n.body() } catch (e) { if (String(e).includes('-1743')) throw e; return JSON.stringify({ gone: true }) }
         if (binned(n)) return JSON.stringify({ gone: true })
-        if (sign(now) != sign(read(a[3]))) return JSON.stringify({ changed: true })
+        if (sign(now) != sign(previous)) return JSON.stringify({ changed: true })
         n.body = html
         return JSON.stringify({ id: a[1], body: n.body() })
       }
@@ -221,7 +227,7 @@ final class NotesModel {
     /// Puts the open note into the window, and reads it back out.
     @ObservationIgnored var show: (([NoteLine], Bool) -> Void)?
     @ObservationIgnored var take: (() -> [NoteLine]?)?
-    @ObservationIgnored private var mine = P.defaults.dictionary(forKey: "notesMine") as? [String: Int] ?? [:]
+    @ObservationIgnored private var mine: [String: Int] = [:]
     @ObservationIgnored private var typing: Task<Void, Never>?
     @ObservationIgnored private var pushing = false
     @ObservationIgnored private var opening = 0
@@ -234,20 +240,35 @@ final class NotesModel {
         return Array((q.isEmpty ? rows : rows.filter { $0.name.localizedCaseInsensitiveContains(q) }).prefix(80))
     }
 
-    /// Tests keep theirs somewhere temporary.
-    nonisolated(unsafe) static var testFolder: URL?
-    static var folder: URL {
-        if let testFolder { return testFolder }
-        let u = P.support("Notes")
-        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return u
+    private struct Snapshot: Codable {
+        let docs: [NoteDoc]
+        let mine: [String: Int]
+    }
+    private let vault: LocalVault
+    private var loaded = false
+    private(set) var saveFailed = false
+
+    init(vault: LocalVault? = nil) {
+        self.vault = vault ?? LocalVault(directory: P.support("Notes"), purpose: "notes")
     }
 
-    init() {
-        if let d = try? Data(contentsOf: Self.folder.appendingPathComponent("notes.json")), let l = try? JSONDecoder().decode([NoteDoc].self, from: d), !l.isEmpty { docs = l }
-        else if !Activities.shared.note.isEmpty {
-            // The one note that used to live in the notch comes along.
-            docs[0].html = NoteHTML.write(Self.lines(Activities.shared.note)); docs[0].dirty = true
+    // Called only after the user authorizes the notes window or connection.
+    func ensureLoaded() -> Bool {
+        guard !loaded else { return true }
+        do {
+            if let saved = try vault.load(Snapshot.self) {
+                guard !saved.docs.isEmpty else { throw LocalVault.Failure.invalidFile }
+                docs = saved.docs
+                mine = saved.mine
+            }
+            loaded = true
+            return true
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Encrypted notes are unavailable"
+            alert.informativeText = "Check Keychain access and try again. Your existing notes have been left untouched."
+            alert.runModal()
+            return false
         }
     }
 
@@ -255,8 +276,12 @@ final class NotesModel {
         text.components(separatedBy: "\n").enumerated().map { NoteLine(head: $0.offset == 0 ? 1 : 0, pieces: $0.element.isEmpty ? [] : [NotePiece(text: $0.element)]) }
     }
 
-    private func save() {
-        if let d = try? JSONEncoder().encode(docs) { try? d.write(to: Self.folder.appendingPathComponent("notes.json"), options: [.atomic]) }
+    func save() {
+        guard loaded else { return }
+        do {
+            try vault.save(Snapshot(docs: docs, mine: mine))
+            saveFailed = false
+        } catch { saveFailed = true }
     }
 
     // MARK: writing
@@ -306,13 +331,27 @@ final class NotesModel {
         docs[0].html = NoteHTML.write(lines); docs[0].dirty = true; docs[0].edited = Date(); save()
         Activities.shared.note = NoteHTML.plain(lines)
         show?(lines, false)
-        NoteWindow.shared.show(resume: true)
         Task { await push() }
     }
 
     // MARK: the Notes app
 
-    func connect() { asked = true; connected = true; P.set(true, "notesConnected"); state = .idle; Task { await push(); await refresh() } }
+    func connect() {
+        Unlock.shared.open(.notes) {
+            guard self.ensureLoaded(), Unlock.canPresent else { return }
+            let alert = NSAlert()
+            alert.messageText = "Connect Apple Notes?"
+            alert.informativeText = "This sends all pending notes and future edits to the default Notes account. That account may sync with iCloud."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Connect")
+            guard alert.runModal() == .alertSecondButtonReturn, Unlock.canPresent else { return }
+            self.asked = true
+            self.connected = true
+            P.set(true, "notesConnected")
+            self.state = .idle
+            Task { await self.push(); await self.refresh() }
+        }
+    }
     func disconnect() { connected = false; P.set(false, "notesConnected"); rows = []; state = .idle }
     func openPermission() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!) }
 
@@ -348,15 +387,13 @@ final class NotesModel {
     }
 
     func push() async {
-        guard connected, !pushing else { return }
+        guard loaded, connected, !pushing, !saveFailed, Unlock.canPresent else { return }
         pushing = true; defer { pushing = false }
-        while let doc = docs.first(where: { $0.dirty && !$0.viewOnly && !NoteHTML.blank($0.lines) && !(state == .changed && $0.id == current.id) }) {
+        while connected, !saveFailed, Unlock.canPresent, let doc = docs.first(where: { $0.dirty && !$0.viewOnly && !NoteHTML.blank($0.lines) && !(state == .changed && $0.id == current.id) }) {
             if doc.id == current.id { state = .saving }
-            let out = Self.folder.appendingPathComponent("out.html"), was = Self.folder.appendingPathComponent("was.html")
-            defer { try? FileManager.default.removeItem(at: out); try? FileManager.default.removeItem(at: was) }
             do {
-                try Data(doc.html.utf8).write(to: out); try Data((doc.theirs ?? "").utf8).write(to: was)
-                let r = try await AppleNotes.ask(["save", doc.notesID ?? "", out.path, was.path], as: AppleNotes.Saved.self)
+                let input = try JSONEncoder().encode([doc.html, doc.theirs ?? ""])
+                let r = try await AppleNotes.ask(["save", doc.notesID ?? ""], input: input, as: AppleNotes.Saved.self)
                 guard let i = docs.firstIndex(where: { $0.id == doc.id }) else { continue }
                 if r.gone == true {
                     // Deleted in Notes meanwhile: your words come back as a new note.
@@ -369,7 +406,7 @@ final class NotesModel {
                 guard let id = r.id else { state = .failed; return }
                 docs[i].notesID = id; docs[i].theirs = r.body
                 if docs[i].html == doc.html { docs[i].dirty = false }
-                mine[id] = NoteHTML.images(doc.lines); P.set(mine, "notesMine")
+                mine[id] = NoteHTML.images(doc.lines)
                 if i == 0, !docs[i].dirty { state = .saved }
                 docs = docs.enumerated().filter { $0.offset == 0 || $0.element.dirty }.map(\.element)
                 save()

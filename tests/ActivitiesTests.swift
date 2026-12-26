@@ -38,7 +38,7 @@ func runTests() {
     model.note = "First task\nMore detail"
     model.taskPinned = true
     check(model.task == "First task", "compact task only shows the first line")
-    check(UserDefaults.standard.string(forKey: "quickNote") == model.note, "note is persisted")
+    check(UserDefaults.standard.object(forKey: "quickNote") == nil, "note stays out of preferences")
     model.note = ""; model.taskPinned = false
 
     // Audio
@@ -90,6 +90,9 @@ func runTests() {
     check(CalendarEngine.meetingURL(in: ["https://meet.google.com/abc-defg-hij"]) != nil, "finds Meet links")
     check(CalendarEngine.meetingURL(in: ["https://example.com/agenda"]) == nil, "ignores ordinary links")
 
+    check(CalendarEngine.meetingURL(in: ["https://notzoom.us/j/123456"]) == nil, "provider names require a domain boundary")
+    check(CalendarEngine.meetingURL(in: ["http://meet.google.com/abc-defg-hij"]) == nil, "insecure meeting links stay closed")
+
     // Styles
     island.geometry = IslandGeometry(hasNotch: false, notchWidth: 0, barHeight: 24)
     island.setStyle(.floating)
@@ -120,7 +123,7 @@ func runTests() {
 MainActor.assumeIsolated { runTests() }
 
 // Somewhere that isn't temporary, or the Shelf would rightly make its own copy.
-let fixture = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches").appendingPathComponent("veylit-shelf-test-" + UUID().uuidString + ".txt")
+let fixture = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build", isDirectory: true).appendingPathComponent("veylit-shelf-test-" + UUID().uuidString + ".txt")
 try "Shelf regression fixture".write(to: fixture, atomically: true, encoding: .utf8)
 Task { @MainActor in
     let model = Activities.shared

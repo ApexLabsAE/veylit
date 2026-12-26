@@ -1,9 +1,5 @@
-// Touch ID in front of the clipboard history and notes, for people who want it. Off by default.
-//
-// macOS does the asking and only answers yes or no; Veylit never sees a fingerprint or password.
-// This keeps someone at an unlocked Mac out of the two windows. It doesn't encrypt the files behind
-// them: that's FileVault's job.
-
+// UI authentication is independent from the encrypted store. Every window
+// opening is checked separately, including after sleep or a privacy transition.
 import AppKit
 import LocalAuthentication
 
@@ -13,13 +9,12 @@ final class Unlock {
 
     enum Place: String, CaseIterable {
         case clips = "touchIDClips", notes = "touchIDNotes"
-        var on: Bool { P.bool(rawValue, false) }
+        var on: Bool { P.bool(rawValue, true) }
         var reason: String { self == .clips ? "show your clipboard history" : "open your notes" }
     }
 
-    /// One yes covers both for a few minutes, unless the Mac locks or sleeps first.
-    nonisolated static let grace: TimeInterval = 300
-    private(set) var lastYes: Date?
+    static var canPresent: Bool { !Activities.shared.privacy && !LockCards.isLocked }
+    private var generation: UInt64 = 0
     private var asking = false
     private var watching = false
     /// Replaced in tests.
@@ -30,21 +25,15 @@ final class Unlock {
         }
     }
 
-    nonisolated static func fresh(_ last: Date?, now: Date = Date()) -> Bool {
-        guard let last else { return false }
-        let age = now.timeIntervalSince(last)
-        return age >= 0 && age < grace
-    }
-
-    /// Runs `then` right away when nothing is locked, or after a yes. A no does nothing.
     func open(_ place: Place, then: @escaping @MainActor () -> Void) {
-        if !place.on || Self.fresh(lastYes) { return then() }
-        confirm(place.reason) { if $0 { then() } }
+        guard Self.canPresent else { return }
+        guard place.on else { return then() }
+        confirm(place.reason) { if $0 && Self.canPresent { then() } }
     }
 
     /// Turning the lock on or off. Off asks first, or anyone could.
     func set(_ place: Place, on: Bool, done: @escaping @MainActor (Bool) -> Void) {
-        if on { P.defaults.set(true, forKey: place.rawValue); watch(); lastYes = nil; return done(true) }
+        if on { P.defaults.set(true, forKey: place.rawValue); watch(); relock(); return done(true) }
         confirm("turn this lock off") { ok in
             if ok { P.defaults.set(false, forKey: place.rawValue) }
             done(!ok)
@@ -52,21 +41,24 @@ final class Unlock {
     }
 
     private func confirm(_ reason: String, _ done: @escaping @MainActor (Bool) -> Void) {
-        guard !asking else { return }
+        guard !asking, Self.canPresent else { return done(false) }
+        let ticket = generation
         asking = true
         ask(reason) { ok in
             self.asking = false
-            if ok { self.lastYes = Date() }
-            done(ok)
+            done(ok && ticket == self.generation && Self.canPresent)
         }
     }
 
     /// Locking or sleeping the Mac locks these again, and puts away whatever was open.
     func watch() {
-        guard !watching, Place.allCases.contains(where: \.on) else { return }
+        guard !watching else { return }
         watching = true
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Unlock.shared.relock() }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ClipboardModel.shared.skipCurrentPasteboard() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Unlock.shared.relock() }
@@ -74,8 +66,11 @@ final class Unlock {
     }
 
     func relock() {
-        lastYes = nil
-        if Place.clips.on { ClipboardController.shared.hide() }
-        if Place.notes.on { NoteWindow.shared.hide() }
+        generation &+= 1
+        if P.drop { DropModel.shared.stopDiscovery() }
+        ClipboardController.shared.conceal()
+        NoteWindow.shared.conceal()
+        Activities.shared.taskPinned = false
+        ClipboardModel.shared.skipCurrentPasteboard()
     }
 }

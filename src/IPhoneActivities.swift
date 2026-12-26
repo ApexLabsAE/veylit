@@ -57,7 +57,7 @@ final class IPhoneActivityBridge {
     var available: Bool { AXIsProcessTrusted() }
 
     private func scan() {
-        guard P.iphoneActivities, !busy, AXIsProcessTrusted(), !LockCards.isLocked else { return }
+        guard P.iphoneActivities, !busy, Unlock.canPresent, AXIsProcessTrusted() else { return }
         let pids = NSWorkspace.shared.runningApplications.filter { app in
             guard let id = app.bundleIdentifier else { return false }
             return Self.hosts.contains(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) || id.localizedCaseInsensitiveContains("liveactivit")
@@ -95,6 +95,7 @@ final class IPhoneActivityBridge {
             let result = found
             Task { @MainActor in
                 IPhoneActivityBridge.shared.busy = false
+                guard P.iphoneActivities, Unlock.canPresent else { return }
                 let live = LiveCenter.shared
                 for a in result { live.upsertActivity(a) }
                 for old in live.activities where old.source == .iphone && !result.contains(where: { $0.id == old.id }) { live.endActivity(old.id) }

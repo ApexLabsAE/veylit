@@ -47,12 +47,14 @@ final class NoteWindow {
     /// note left on another desktop or behind a full screen app, brings it to you.
     func toggle() { isKey && !leaving && panel?.inSight == true ? hide() : show() }
 
-    private func focus() { panel?.orderFrontRegardless(); panel?.makeKey(); panel?.makeFirstResponder(text) }
+    private func focus() { guard Unlock.canPresent else { return }; panel?.orderFrontRegardless(); panel?.makeKey(); panel?.makeFirstResponder(text) }
 
     func show(resume: Bool = false) { Unlock.shared.open(.notes) { self.present(resume: resume) } }
 
-    private func present(resume: Bool) {
+    func present(resume: Bool) {
+        guard Unlock.canPresent else { return }
         let m = NotesModel.shared
+        guard m.ensureLoaded(), Unlock.canPresent else { return }
         if panel == nil { make() }
         guard let panel else { return }
         Tips.used("note")
@@ -70,6 +72,18 @@ final class NoteWindow {
         if m.sidebar { Task { await m.refresh() } }
     }
 
+    func commitIfOpen() {
+        if panel?.isVisible == true { NotesModel.shared.commit() }
+    }
+
+    func conceal() {
+        guard let panel, panel.isVisible else { return }
+        leaving = false
+        panel.orderOut(nil)
+        hidden = Date()
+        NotesModel.shared.finish()
+    }
+
     func hide() {
         guard let panel, panel.isVisible, !leaving else { return }
         leaving = true
@@ -81,7 +95,7 @@ final class NoteWindow {
     }
 
     /// The clipboard window hands a clip over while the note is in use.
-    func pasteClip() { focus(); text.paste(nil) }
+    func pasteClip() { guard panel?.isVisible == true, Unlock.canPresent else { return }; focus(); text.paste(nil) }
 
     private func place(_ p: NSPanel) {
         let v = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens[0]).visibleFrame
@@ -111,7 +125,7 @@ final class NoteWindow {
 
     func addPicture() {
         let o = NSOpenPanel(); o.allowedContentTypes = [.image]; o.allowsMultipleSelection = true; o.level = .modalPanel
-        o.begin { r in MainActor.assumeIsolated { if r == .OK { NoteWindow.shared.text.insert(images: o.urls.compactMap { try? Data(contentsOf: $0) }) }; NoteWindow.shared.focus() } }
+        o.begin { r in MainActor.assumeIsolated { guard Unlock.canPresent, self.panel?.isVisible == true else { return }; if r == .OK { NoteWindow.shared.text.insert(images: o.urls.compactMap { try? Data(contentsOf: $0) }) }; NoteWindow.shared.focus() } }
     }
 
     /// Debug helper: render the note to a PNG.
@@ -418,8 +432,11 @@ struct NoteWindowView: View {
     @ViewBuilder private var bottom: some View {
         let m = NotesModel.shared
         VStack(alignment: .leading, spacing: 8) {
-            if !m.connected && !m.asked {
-                Text("Save your notes to the Notes app? You'll have them on your iPhone too, if Notes uses iCloud.").fixedSize(horizontal: false, vertical: true)
+            if m.saveFailed {
+                Text("Not saved. Check your Keychain and available disk space before quitting.")
+                Button("Retry encrypted save") { m.save() }.buttonStyle(ChipButtonStyle())
+            } else if !m.connected && !m.asked {
+                Text("Send all pending local notes to Apple Notes? Your default account may sync them to other devices.").fixedSize(horizontal: false, vertical: true)
                 HStack { Button("Connect Notes") { m.connect() }.buttonStyle(ChipButtonStyle(prominent: true)).fixedSize(); Button("Not Now") { m.asked = true }.buttonStyle(ChipButtonStyle()) }
             } else if m.state == .refused {
                 Text("Veylit isn't allowed to use Notes yet. This note is safe on this Mac.").fixedSize(horizontal: false, vertical: true)

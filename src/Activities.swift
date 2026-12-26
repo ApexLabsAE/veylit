@@ -12,12 +12,8 @@ final class Activities: NSObject, QLPreviewPanelDataSource {
     static let shared = Activities()
 
     /// The words of the note you last wrote. Its first line can sit in the notch as today's task.
-    var note = UserDefaults.standard.string(forKey: "quickNote") ?? "" {
-        didSet { UserDefaults.standard.set(note, forKey: "quickNote") }
-    }
-    var taskPinned = UserDefaults.standard.bool(forKey: "taskPinned") {
-        didSet { UserDefaults.standard.set(taskPinned, forKey: "taskPinned") }
-    }
+    var note = ""
+    var taskPinned = false
     var end = UserDefaults.standard.double(forKey: "focusEnd") {
         didSet { UserDefaults.standard.set(end, forKey: "focusEnd") }
     }
@@ -31,7 +27,13 @@ final class Activities: NSObject, QLPreviewPanelDataSource {
     var files: [URL] = []
     var shelfMessage = ""
     var completed = false
-    var privacy = false { didSet { if privacy && !oldValue { NoteWindow.shared.hide() } } }
+    var privacy = false {
+        didSet {
+            guard privacy != oldValue else { return }
+            if privacy { Unlock.shared.relock() }
+            ClipboardModel.shared.skipCurrentPasteboard()
+        }
+    }
     var awake = false { didSet { updateAssertion() } }
 
     @ObservationIgnored private var assertion: IOPMAssertionID = 0
@@ -166,7 +168,13 @@ struct CaptureVeylitNote: AppIntent {
     static var openAppWhenRun = true
     @Parameter(title: "Text") var text: String
     @MainActor func perform() async throws -> some IntentResult {
-        NotesModel.shared.add(text); return .result()
+        let value = text
+        Unlock.shared.open(.notes) {
+            guard NotesModel.shared.ensureLoaded() else { return }
+            NotesModel.shared.add(value)
+            NoteWindow.shared.present(resume: true)
+        }
+        return .result()
     }
 }
 struct VeylitShortcuts: AppShortcutsProvider {

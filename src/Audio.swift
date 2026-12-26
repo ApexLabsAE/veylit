@@ -91,7 +91,7 @@ final class VolumeWatcher {
     }
     func start(onChange: @escaping () -> Void) {
         callback = onChange
-        queue.async {
+        queue.async { [self] in
             var property = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.watch() }
             self.defaultListener = block

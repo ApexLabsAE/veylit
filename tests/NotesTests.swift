@@ -3,6 +3,7 @@
 // Never talks to the Notes app. Uses its own temporary folder.
 
 import AppKit
+import CryptoKit
 import Foundation
 
 setvbuf(stdout, nil, _IONBF, 0)
@@ -12,7 +13,7 @@ func check(_ ok: Bool, _ what: String) { print(ok ? "  ok  \(what)" : "FAIL  \(w
 MainActor.assumeIsolated {
 let folder = FileManager.default.temporaryDirectory.appendingPathComponent("veylit-notes-\(UUID().uuidString)")
 try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-NotesModel.testFolder = folder
+let key = SymmetricKey(size: .bits256)
 for k in ["quickNote", "notesMine", "notesConnected", "notesAsked"] { UserDefaults.standard.removeObject(forKey: k) }
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
 let png = rep.representation(using: .png, properties: [:])!
@@ -69,7 +70,8 @@ t.load(doc, viewOnly: true); t.insert(images: [png]); t.toggle(.bold)
 check(t.lines == doc && !t.isEditable, "a view-only note can't be changed")
 
 print("Keeping notes on this Mac")
-let m = NotesModel.shared
+let m = NotesModel(vault: LocalVault(directory: folder, purpose: "notes") { _, _ in key })
+check(m.ensureLoaded(), "fresh local store opens")
 t.load([], viewOnly: false)
 m.show = { t.load($0, viewOnly: $1) }; m.take = { t.lines }
 m.new(); t.insert(plain: "First\nbody"); m.commit()
@@ -80,28 +82,26 @@ m.new(); m.new()
 check(m.docs.count == 2, "empty notes don't pile up")
 t.insert(plain: "Second"); m.open(local: first)
 check(m.current.title == "First" && t.string == "First\nbody" && m.local.map(\.title) == ["Second"], "switching saves what you were typing")
-let saved = try! JSONDecoder().decode([NoteDoc].self, from: Data(contentsOf: folder.appendingPathComponent("notes.json")))
-check(saved.map(\.title) == ["First", "Second"], "both are on disk")
+let restored = NotesModel(vault: LocalVault(directory: folder, purpose: "notes") { _, _ in key })
+check(restored.ensureLoaded() && restored.docs.map(\.title) == ["First", "Second"], "both encrypted notes reopen")
+let sealed = try! Data(contentsOf: folder.appendingPathComponent("notes.sealed"))
+check(sealed.range(of: Data("First".utf8)) == nil, "no plaintext note in storage")
 m.add("extra")
 check(m.current.lines.map(\.text) == ["First", "body", "extra"], "Shortcuts adds a line")
 NoteWindow.shared.hide()
 
 print("Deleting a copy")
-let clips = folder.appendingPathComponent("clips")
-try! FileManager.default.createDirectory(at: clips, withIntermediateDirectories: true)
-ClipboardModel.testFolder = clips
-try! png.write(to: clips.appendingPathComponent("p.png"))
-let now = Date()
-try! JSONEncoder().encode([ClipItem(kind: .text, text: "new", date: now), ClipItem(kind: .image, text: "Image", imageFile: "p.png", date: now.addingTimeInterval(-60)), ClipItem(kind: .text, text: "old", date: now.addingTimeInterval(-120))])
-    .write(to: clips.appendingPathComponent("history.json"))
 let c = ClipboardModel.shared
-c.load(); check(c.items.count == 3, "history loads")
+let now = Date()
+let pic = ClipItem(kind: .image, text: "Image", date: now.addingTimeInterval(-60))
+c.items = [ClipItem(kind: .text, text: "new", date: now), pic, ClipItem(kind: .text, text: "old", date: now.addingTimeInterval(-120))]
+check(c.storeImage(png, for: pic.id), "picture stored in memory")
 c.selection = 1; c.delete(c.filtered[1])
-check(c.items.map(\.text) == ["new", "old"] && FileManager.default.fileExists(atPath: clips.path + "/p.png"), "deleted, but its picture waits")
+check(c.items.map(\.text) == ["new", "old"] && c.image(for: pic) != nil, "deleted, but its picture waits")
 c.undoDelete()
 check(c.items.map(\.text) == ["new", "Image", "old"] && c.selection == 1 && c.deleted == nil, "undo puts it back in its place")
 c.delete(c.filtered[1]); c.forgetDeleted()
-check(!FileManager.default.fileExists(atPath: clips.path + "/p.png"), "once the window closes, the picture is gone too")
+check(c.image(for: pic) == nil, "once the window closes, the picture is gone too")
 c.items = [ClipItem(kind: .text, text: "Un CAFÉ noir", date: now), ClipItem(kind: .link, text: "https://apple.com", date: now.addingTimeInterval(-5)), ClipItem(kind: .text, text: "", date: now.addingTimeInterval(-9))]
 c.query = "cafe"; check(c.filtered.map(\.text) == ["Un CAFÉ noir"], "search ignores capitals and accents")
 c.query = "zebra"; check(c.filtered.isEmpty, "nothing found")
@@ -120,11 +120,11 @@ check(L("https://vimeo.com/76979871") == .vimeo(id: "76979871"), "Vimeo")
 check(L("http://apple.com/mac") == .site(URL(string: "https://apple.com/mac")!), "visits use https")
 check(L("https://a.com/b.MP4") == .video(URL(string: "https://a.com/b.MP4")!) && L("https://a.com/b.png") == .picture(URL(string: "https://a.com/b.png")!), "video and picture files")
 check(L("mailto:a@b.com") == .none && L("file:///etc/hosts") == .none && L("javascript:alert(1)") == .none, "only web links load")
-for u in ["https://a.com/reset-password?x=1", "https://a.com/invite/abc", "https://a.com/u?token=1", "https://a.com/unsubscribe", "https://a.com/x/9f8e7d6c5b4a39281706abcd", "http://localhost:3000", "http://192.168.1.1/", "https://u:p@a.com", "https://zoom.us/j/1?pwd=1", "https://login.a.com/", "http://printer.local", "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUv/edit"] {
-    check(LinkPreview.looksPrivate(u), "waits for a click: \(u)")
+for u in ["https://youtu.be/dQw4w9WgXcQ?si=AbCdEfGhIjKlMnOp1234", "https://youtu.be/dQw4w9WgXcQ?token=sample", "https://a.com/reset-password?x=1", "https://a.com/invite/abc", "https://a.com/u?token=1", "https://a.com/unsubscribe", "https://a.com/x/9f8e7d6c5b4a39281706abcd", "http://localhost:3000", "http://192.168.1.1/", "https://u:p@a.com", "https://zoom.us/j/1?pwd=1", "https://login.a.com/", "http://printer.local", "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUv/edit"] {
+    check(LinkPreview.looksPrivate(u), "sensitive link: \(u)")
 }
-for u in ["https://apple.com", "https://www.tryveylit.com/", "https://en.wikipedia.org/wiki/MacBook_Pro", "https://github.com/code-savan/veylit", "https://youtu.be/dQw4w9WgXcQ?si=AbCdEfGhIjKlMnOp1234", "https://www.nytimes.com/2026/12/01/technology/a-long-story-about-computers.html"] {
-    check(!LinkPreview.looksPrivate(u), "loads by itself: \(u)")
+for u in ["https://apple.com", "https://www.tryveylit.com/", "https://en.wikipedia.org/wiki/MacBook_Pro", "https://github.com/code-savan/veylit", "https://youtu.be/dQw4w9WgXcQ?t=90", "https://www.nytimes.com/2026/12/01/technology/a-long-story-about-computers.html"] {
+    check(!LinkPreview.looksPrivate(u), "eligible for manual loading: \(u)")
 }
 check(TextLook.isCode("let a = 1;\nlet b = 2;") && TextLook.isCode("{\"a\": 1}") && !TextLook.isCode("Import duties are high.\nLet me know.") && !TextLook.isCode("git gud"), "code is told apart from writing")
 try? FileManager.default.removeItem(at: folder)

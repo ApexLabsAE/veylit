@@ -40,7 +40,7 @@ MainActor.assumeIsolated {
     check(at(.plugIn, LightScore.arrival).plug > rail * 0.95, "the battery opens as the light arrives")
     check(at(.unplug, 0).unplug > rail * 0.99 && at(.unplug, 0.5).unplug < rail * 0.02, "unplugging runs back out")
     for w in WakeStyle.allCases { check(at(.wake(w), 0).wake == 0 && at(.wake(w), LightScore.duration(.wake(w)) - 0.1).wake == 1, "\(w.name) starts covered and ends clear") }
-    for e in [LightScore.Reaction.plugIn, .unplug, .glow(warm: false)] + WakeStyle.allCases.map { .wake($0) } {
+    for e in [LightScore.Reaction.plugIn, .unplug, .glow(warm: false)] + WakeStyle.allCases.map({ .wake($0) }) {
         check(LightScore.duration(e) <= 1.5, "\(e) is over within a second and a half")
     }
 

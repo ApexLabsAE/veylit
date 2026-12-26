@@ -482,12 +482,12 @@ final class CDPClientSession: @unchecked Sendable {
             .map(\.h)
     }
 
-    private static func firstReachable(_ hosts: [(String, UInt16)], queue: DispatchQueue) async -> DropLink? {
-        await withTaskGroup(of: DropLink?.self) { group in
+    private static func firstReachable(_ hosts: [(String, UInt16)], queue: DispatchQueue) async -> TCPLink? {
+        await withTaskGroup(of: TCPLink?.self) { group in
             for (h, p) in hosts.prefix(10) {
                 group.addTask { try? await TCPLink.connect(host: h, port: p, timeout: 2.5, queue: queue) }
             }
-            var winner: DropLink?
+            var winner: TCPLink?
             for await link in group {
                 if winner == nil, let link { winner = link } else { link?.close() }
             }
@@ -816,6 +816,17 @@ final class DropSendFile: @unchecked Sendable {
     }
 }
 
+enum PCTrust {
+    static func needsConfirmation(known: String?, presented: String) throws -> Bool {
+        guard !presented.isEmpty else { throw DropError.security("missing PC identity") }
+        guard let known else { return true }
+        guard known == presented else {
+            throw DropError.security("PC identity changed. Verify this PC before forgetting its old identity in Drop settings")
+        }
+        return false
+    }
+}
+
 /// Sends files to one PC through Windows' Nearby sharing receiver.
 final class NearShareSender: @unchecked Sendable {
     enum Event { case connecting, waitingForAcceptance, accepted, progress(UInt64), transportChanged(Bool), finished }
@@ -866,19 +877,22 @@ final class NearShareSender: @unchecked Sendable {
     var peerNetworkHost: String? { session.networkHost }
     var movedToWiFi: Bool { session.upgradedToTCP }
 
-    func run(acceptTimeout: TimeInterval = 120) async throws {
+    func run(acceptTimeout: TimeInterval = 120, authorize: (String) async throws -> Void) async throws {
         defer { session.close() }
         try await withTaskCancellationHandler {
-            try await runSteps(acceptTimeout: acceptTimeout)
+            try await runSteps(acceptTimeout: acceptTimeout, authorize: authorize)
         } onCancel: {
             self.cancel()
         }
     }
 
-    private func runSteps(acceptTimeout: TimeInterval) async throws {
+    private func runSteps(acceptTimeout: TimeInterval, authorize: (String) async throws -> Void) async throws {
         try Task.checkCancellation()
         onEvent(.connecting)
         try await session.connect()
+        guard let cert = session.hostCertificate else { throw DropError.security("missing PC certificate") }
+        try await authorize(CDPIdentity.fingerprint(cert))
+        try Task.checkCancellation()
         session.onClose = { [weak self] err in self?.fail(err ?? DropError.io("The connection closed.")) }
 
         // 1. Version handshake on the NearSharePlatform app.

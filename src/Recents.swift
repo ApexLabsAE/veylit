@@ -11,7 +11,7 @@ import Observation
 import SwiftUI
 
 extension P {
-    static var undo: Bool { bool("undoHistory", true) }
+    static var undo: Bool { bool("undoHistory", false) }
     /// How long copies and recent actions are kept: 24 hours, or 7 days.
     static var historyHours: Double { double("historyHours", 24) }
     static var historyCutoff: Date { Date().addingTimeInterval(-historyHours * 3600) }
@@ -143,17 +143,13 @@ final class RecentsModel {
     @ObservationIgnored private var shuttingDown = false
     @ObservationIgnored private var finderLeft = Date.distantPast
     @ObservationIgnored private var mine: Set<RecentAction.Move> = []
-    @ObservationIgnored private var saveWork: DispatchWorkItem?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var busy = false
     /// ⌃⌥Z pressed again before the last one finished.
     @ObservationIgnored private var again = 0
 
-    private static var file: URL { ClipboardModel.folder.appendingPathComponent("recent.json") }
-
+    // Undo history is deliberately limited to the current process.
     func start() {
-        if let d = try? Data(contentsOf: Self.file), let list = try? JSONDecoder().decode([RecentAction].self, from: d) { actions = list }
-        prune()
-        watchApps()
         sync()
         let t = Timer(timeInterval: 900, repeats: true) { _ in MainActor.assumeIsolated { RecentsModel.shared.prune(); ClipboardModel.shared.prune() } }
         t.tolerance = 120
@@ -161,17 +157,29 @@ final class RecentsModel {
     }
 
     /// Starts or stops watching files to match the setting.
-    func sync() { P.undo ? watchFiles() : stopWatching() }
+    func sync() {
+        if P.undo {
+            if observers.isEmpty { watchApps() }
+            watchFiles()
+        } else {
+            stopWatching()
+            for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+            observers.removeAll()
+            regular.removeAll()
+            mine.removeAll()
+            clear()
+        }
+    }
 
     func prune() {
         let kept = actions.filter { $0.date > P.historyCutoff }.prefix(200)
-        if kept.count != actions.count { actions = Array(kept); save() }
+        if kept.count != actions.count { actions = Array(kept) }
     }
 
-    func clear() { withAnimation(Motion.pick(Motion.morph)) { actions = [] }; save() }
-    func remove(_ a: RecentAction) { withAnimation(Motion.pick(Motion.morph)) { actions.removeAll { $0.id == a.id } }; save() }
+    func clear() { withAnimation(Motion.pick(Motion.morph)) { actions = [] } }
+    func remove(_ a: RecentAction) { withAnimation(Motion.pick(Motion.morph)) { actions.removeAll { $0.id == a.id } } }
 
-    private var recording: Bool { P.undo && !shuttingDown && !Activities.shared.privacy }
+    private var recording: Bool { P.undo && !shuttingDown && Unlock.canPresent }
 
     // MARK: apps
 
@@ -179,10 +187,11 @@ final class RecentsModel {
         let ws = NSWorkspace.shared.notificationCenter
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular { if let id = app.bundleIdentifier { regular.insert(id) } }
         func on(_ name: Notification.Name, _ block: @escaping @MainActor (NSRunningApplication?) -> Void) {
-            ws.addObserver(forName: name, object: nil, queue: .main) { n in
+            let token = ws.addObserver(forName: name, object: nil, queue: .main) { n in
                 let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                 MainActor.assumeIsolated { block(app) }
             }
+            observers.append(token)
         }
         on(NSWorkspace.didActivateApplicationNotification) { app in
             guard let app, let id = app.bundleIdentifier, app.activationPolicy == .regular else { return }
@@ -215,12 +224,11 @@ final class RecentsModel {
     private func reopened(_ id: String) {
         guard actions.contains(where: { $0.kind == .quit && $0.bundleID == id }) else { return }
         withAnimation(Motion.pick(Motion.morph)) { actions.removeAll { $0.kind == .quit && $0.bundleID == id } }
-        save()
     }
 
     private func add(_ a: RecentAction) {
         withAnimation(Motion.pick(Motion.morph)) { actions.insert(a, at: 0) }
-        prune(); save()
+        prune()
     }
 
     // MARK: files
@@ -282,12 +290,12 @@ final class RecentsModel {
                 add(RecentAction(kind: kind, name: ((kind == .rename ? m.to : m.from) as NSString).lastPathComponent, moves: [m], date: now))
             }
         }
-        save()
     }
 
     // MARK: undo
 
     func undoLast() {
+        guard Unlock.canPresent else { return }
         guard !busy else { again += 1; return }
         guard let a = actions.first else {
             LiveCenter.shared.post(title: "Nothing to undo", detail: P.undo ? "Quit an app or move a file in Finder, and it'll wait here." : "Turn on Undo in Veylit Settings, under Recent.", kind: "undo", notify: false)
@@ -300,7 +308,7 @@ final class RecentsModel {
     func upTo(_ a: RecentAction) -> [RecentAction] { actions.firstIndex(of: a).map { Array(actions[...$0]) } ?? [] }
 
     func undo(_ list: [RecentAction]) {
-        guard !busy, !list.isEmpty else { return }
+        guard recording, !busy, !list.isEmpty else { return }
         busy = true; haptic(); Tips.used("undo")
         Task {
             var done: [RecentAction] = [], problem: String?
@@ -341,15 +349,8 @@ final class RecentsModel {
         guard let why = left.first?.1 else { remove(a); return nil }
         // Keep only what's still out of place, unless it's gone for good.
         let still = left.filter { $0.1 != .gone }.map(\.0)
-        if still.isEmpty { remove(a) } else if let i = actions.firstIndex(of: a) { actions[i].moves = still.reversed(); save() }
+        if still.isEmpty { remove(a) } else if let i = actions.firstIndex(of: a) { actions[i].moves = still.reversed() }
         return why.text
     }
 
-    private func save() {
-        saveWork?.cancel()
-        let snapshot = actions, file = Self.file
-        let work = DispatchWorkItem { if let d = try? JSONEncoder().encode(snapshot) { try? d.write(to: file, options: .atomic) } }
-        saveWork = work
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.6, execute: work)
-    }
 }

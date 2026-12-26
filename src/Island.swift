@@ -430,7 +430,7 @@ final class IslandController {
         // edge. (Chrome, for one, draws its full-screen tab strip as separate windows,
         // so no single window covers the whole display.) If the person hides the menu
         // bar all the time, only trust a window that truly fills the screen.
-        let alwaysHidesMenuBar = UserDefaults(suiteName: UserDefaults.globalDomain)?.bool(forKey: "_HIHideMenuBar") ?? false
+        let alwaysHidesMenuBar = UserDefaults.standard.bool(forKey: "_HIHideMenuBar")
         let fs = coveredFully || (!menuBarShowing && coveredTop && !alwaysHidesMenuBar)
         fullscreen = fs
         if P.alwaysVisible { setSpansFullscreen(true) }
@@ -489,7 +489,7 @@ final class IslandController {
         fade(to: 1)
     }
 
-    // MARK: debug snapshots (developer builds: `defaults write app.veylit.mac debugURLs -bool YES`)
+    // MARK: debug snapshots
 
     var debugState: String { "fullscreen=\(fullscreen) hidden=\(hiddenForFullscreen) spans=\(spansFullscreen) here=\(panel.isOnActiveSpace) alpha=\(panel.alphaValue) inside=\(inside) playing=\(MediaModel.shared.playing) elapsed=\(String(format: "%.1f", MediaModel.shared.elapsed()))" }
 

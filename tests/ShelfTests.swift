@@ -9,7 +9,7 @@ func check(_ ok: Bool, _ what: String) { if ok { passed += 1 } else { failures +
 MainActor.assumeIsolated {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent("veylit-shelf-\(UUID().uuidString)")
-    let home = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/veylit-shelf-\(UUID().uuidString)")   // somewhere that isn't temporary
+    let home = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("build/veylit-shelf-\(UUID().uuidString)")   // somewhere that isn't temporary
     for d in [root, home] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
     P.supportRoot = home.appendingPathComponent("support")
     defer { try? fm.removeItem(at: root); try? fm.removeItem(at: home) }
@@ -69,26 +69,30 @@ MainActor.assumeIsolated {
     check(!inside(300, 800) && !inside(500, 700), "not beside or below it")
     check(IslandController.isInside(CGPoint(x: 500, y: 799), pill: pill.offsetBy(dx: 0, dy: -8), screenTop: top), "the gap above a floating island counts")
 
-    // Touch ID in front of clips and notes.
-    let u = Unlock.shared, now = Date()
+    // Each opening requires a fresh authentication, even after success.
+    let u = Unlock.shared
     var asked = 0, answer = false, opened = 0
     u.ask = { _, done in asked += 1; done(answer) }
     for p in Unlock.Place.allCases { P.defaults.removeObject(forKey: p.rawValue) }
+    check(Unlock.Place.allCases.allSatisfy { $0.on }, "both locks are on by default")
     u.open(.clips) { opened += 1 }
-    check(opened == 1 && asked == 0, "off by default: nothing is asked")
-    u.set(.clips, on: true) { _ in }
-    u.open(.clips) { opened += 1 }
-    check(opened == 1 && asked == 1, "a no opens nothing")
-    u.set(.clips, on: false) { check($0, "a no can't turn the lock off") }
-    check(Unlock.Place.clips.on, "and it stays on")
+    check(opened == 0 && asked == 1, "a refusal opens nothing")
+    u.set(.clips, on: false) { check($0, "a refusal cannot turn the lock off") }
     answer = true
-    u.open(.clips) { opened += 1 }; u.open(.clips) { opened += 1 }
-    check(opened == 3 && asked == 3, "one yes lasts a while")
-    u.relock(); answer = false
+    u.open(.clips) { opened += 1 }; u.open(.notes) { opened += 1 }
     u.open(.clips) { opened += 1 }
-    check(opened == 3 && asked == 4, "locking the Mac asks again")
-    check(Unlock.fresh(now, now: now.addingTimeInterval(299)) && !Unlock.fresh(now, now: now.addingTimeInterval(301)) && !Unlock.fresh(now, now: now.addingTimeInterval(-60)), "five minutes, and not fooled by the clock going back")
-    P.defaults.removeObject(forKey: Unlock.Place.clips.rawValue)
+    check(opened == 3 && asked == 5, "authentication is never reused")
+    var complete: (@MainActor (Bool) -> Void)?
+    u.ask = { _, done in complete = done }
+    u.open(.clips) { opened += 1 }
+    u.relock()
+    complete?(true)
+    check(opened == 3, "relocking cancels an in-flight authorization")
+    Activities.shared.privacy = true
+    complete = nil
+    u.open(.notes) { opened += 1 }
+    check(opened == 3 && complete == nil, "Privacy prevents prompting and opening")
+    Activities.shared.privacy = false
 
     // The smaller island, and Desktops until someone turns it on.
     check(!P.bool("spacesTab", false) && !P.spaces && !P.spacesDrag, "Desktops is off by default")

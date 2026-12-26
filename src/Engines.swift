@@ -36,9 +36,9 @@ final class MediaEngine: @unchecked Sendable {
 
     func start() {
         displayHandle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
-        let dir = ProcessInfo.processInfo.environment["VEYLIT_ADAPTER_DIR"] ?? Bundle.main.resourceURL?.path
-        if let dir {
-            let script = dir + "/mediaremote-adapter.pl", fw = dir + "/MediaRemoteAdapter.framework"
+        let dir = Bundle.main.resourceURL?.path
+        if let dir, let frameworks = Bundle.main.privateFrameworksURL?.path {
+            let script = dir + "/mediaremote-adapter.pl", fw = frameworks + "/MediaRemoteAdapter.framework"
             if FileManager.default.fileExists(atPath: script) && FileManager.default.fileExists(atPath: fw) { scriptPath = script; fwPath = fw }
         }
         guard scriptPath != nil else {
@@ -63,6 +63,7 @@ final class MediaEngine: @unchecked Sendable {
         guard let scriptPath, let fwPath else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        p.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         p.arguments = [scriptPath, fwPath, "stream", "--micros"]
         let out = Pipe()
         p.standardOutput = out
@@ -195,6 +196,7 @@ final class MediaEngine: @unchecked Sendable {
         guard let scriptPath, let fwPath else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        p.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         p.arguments = [scriptPath, fwPath, "get", "--micros"]
         let out = Pipe()
         p.standardOutput = out; p.standardError = FileHandle.nullDevice
@@ -228,6 +230,7 @@ final class MediaEngine: @unchecked Sendable {
         guard let scriptPath, let fwPath else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        p.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         p.arguments = [scriptPath, fwPath] + args
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         try? p.run()
@@ -469,7 +472,7 @@ final class CalendarEngine {
 
     private func clear() {
         let m = CalendarModel.shared
-        m.title = nil; m.start = nil; m.end = nil; m.id = nil; m.location = nil; m.joinURL = nil
+        m.title = nil; m.start = nil; m.end = nil; m.id = nil; m.location = nil; m.joinURL = nil; m.calendarName = ""
     }
 
     private func load() {
@@ -492,6 +495,7 @@ final class CalendarEngine {
             let count = calendars.count
             Task { @MainActor in
                 CalendarEngine.shared.loading = false
+                guard P.showCalendar else { return }
                 let m = CalendarModel.shared
                 if m.title != title { m.title = title }
                 if m.start != start { m.start = start }
@@ -513,7 +517,8 @@ final class CalendarEngine {
         for field in fields.compactMap({ $0 }) {
             let range = NSRange(field.startIndex..., in: field)
             for match in detector.matches(in: field, range: range) {
-                if let url = match.url, let host = url.host?.lowercased(), hosts.contains(where: { host.hasSuffix($0) }) { return url }
+                if let url = match.url, url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+                   let host = url.host?.lowercased(), hosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return url }
             }
         }
         return nil

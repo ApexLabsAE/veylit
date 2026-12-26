@@ -12,7 +12,7 @@ enum Tour {
     static func show() {
         if window == nil {
             let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-            w.title = "Welcome to Veylit"
+            w.title = "Welcome to Veylit Local"
             w.titleVisibility = .hidden; w.titlebarAppearsTransparent = true
             w.isMovableByWindowBackground = true
             w.isReleasedWhenClosed = false
@@ -62,11 +62,11 @@ struct TourStep {
                  detail: "Rest the pointer at the top of the screen, or press ⌃⌥Space. Music, meetings, timers and files live there.",
                  extra: .button("Open It") { IslandController.shared?.open(IslandModel.shared.tab) }),
         TourStep(scene: .send, title: "Send to Windows and Android",
-                 detail: "Drag files onto the notch and pick a PC, or scan the code with a phone. Nothing to install on the other side.",
-                 extra: .button("Show Drop") { IslandController.shared?.open(.drop) }),
-        TourStep(scene: .copies, title: "Nothing gets lost",
-                 detail: "⌃⌥V opens a window with everything you copied today. ⌃⌥Z brings back an app you closed or a file you moved. ⌃⌥N opens a note.",
-                 extra: .button("Show Clipboard") { ClipboardController.shared.show() }),
+                 detail: "Turn on Drop in Settings when you want to share. Check the receiving device before sending.",
+                 extra: .button("Drop Settings") { AppDelegate.shared?.openSettings(pane: .drop) }),
+        TourStep(scene: .copies, title: "Choose what to remember",
+                 detail: "Clipboard and Undo history start off. Turn them on to keep copies in memory until you quit. Press ⌃⌥N for encrypted notes.",
+                 extra: .button("Clipboard Settings") { AppDelegate.shared?.openSettings(pane: .clipboard) }),
         TourStep(scene: .desktops, title: "Move windows between desktops",
                  detail: "Drag a window to the notch and drop it on another desktop.",
                  extra: .desktops),

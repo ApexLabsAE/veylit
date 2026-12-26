@@ -17,24 +17,24 @@ enum P {
     static var hudBrightness: Bool { bool("hudBrightness", true) }
     static var hudBattery: Bool { bool("hudBattery", true) }
     static var gestures: Bool { bool("gestures", true) }
-    static var showCalendar: Bool { bool("showCalendar", true) }
+    static var showCalendar: Bool { bool("showCalendar", false) }
     static var idleMeeting: Bool { bool("idleMeeting", true) }
     static var trackPeek: Bool { bool("trackPeek", true) }
     static var idleClock: Bool { bool("idleClock", false) }
     static var launchAtLogin: Bool { bool("launchAtLogin", false) }
-    static var lockCard: Bool { bool("lockCards", true) }
-    static var lockTitles: Bool { bool("lockTitles", true) }
+    static var lockCard: Bool { bool("lockCards", false) }
+    static var lockTitles: Bool { bool("lockTitles", false) }
     static var haptics: Bool { bool("haptics", true) }
     static var alwaysVisible: Bool { bool("alwaysVisible", false) }
     static var preferredDisplay: String { defaults.string(forKey: "preferredDisplay") ?? "automatic" }
     static var style: IslandStyle { IslandStyle(rawValue: defaults.string(forKey: "islandStyle") ?? "") ?? .notch }
     static var compactIsland: Bool { bool("compactIsland", false) }
-    static var bluetooth: Bool { bool("bluetoothCards", true) }
-    static var clipboard: Bool { bool("clipboardHistory", true) }
+    static var bluetooth: Bool { bool("bluetoothCards", false) }
+    static var clipboard: Bool { bool("clipboardHistory", false) }
     static var autoPrivacyShare: Bool { bool("autoPrivacyShare", true) }
     static var autoPrivacyCamera: Bool { bool("autoPrivacyCamera", false) }
     static var autoPrivacyMirror: Bool { bool("autoPrivacyMirror", true) }
-    static var iphoneActivities: Bool { bool("iphoneActivities", true) }
+    static var iphoneActivities: Bool { bool("iphoneActivities", false) }
 }
 
 // MARK: - Island
@@ -178,7 +178,7 @@ final class IslandModel {
         if a.privacy { return .privacy }
         if LiveCenter.shared.alarmRinging { return .alarm }
         if hud != nil { return .hud }
-        if DropModel.shared.activeTransfer != nil || DropModel.shared.link != nil { return .drop }
+        if DropModel.shared.activeTransfer != nil { return .drop }
         if LiveCenter.shared.activities.first != nil { return .activity }
         if a.hasTimer { return .timer }
         if MediaModel.shared.active && MediaModel.shared.playing { return .media }

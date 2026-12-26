@@ -5,17 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Veylit</string>
+	<string>Veylit Local</string>
 	<key>CFBundleExecutable</key>
 	<string>Veylit</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>app.veylit.mac</string>
+	<string>ae.apexlabs.veylit.local</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Veylit</string>
+	<string>Veylit Local</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -24,15 +24,15 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>Veylit actions</string>
+			<string>Veylit Local actions</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>veylit</string>
+				<string>veylit-local</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>250</string>
+	<string>251</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
@@ -61,7 +61,7 @@
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>Send with Veylit Drop</string>
+				<string>Send with Veylit Local</string>
 			</dict>
 			<key>NSMessage</key>
 			<string>dropFiles</string>

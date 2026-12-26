@@ -612,7 +612,7 @@ final class CDPIdentity: @unchecked Sendable {
     }
 
     static func fingerprint(_ cert: [UInt8]) -> String {
-        SHA256.hash(data: cert).prefix(8).map { String(format: "%02X", $0) }.joined(separator: ":")
+        SHA256.hash(data: cert).map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
     private static func find(_ needle: [UInt8], in hay: [UInt8], from start: Int) -> Int? {

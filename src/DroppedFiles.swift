@@ -37,9 +37,18 @@ enum DroppedFiles {
 
     static func copy(_ url: URL, named name: String, for place: Place) -> URL? {
         let dir = folder(place)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let target = free(name, in: dir)
-        do { try FileManager.default.copyItem(at: url, to: target); return target } catch { return nil }
+        let fm = FileManager.default
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { return nil }
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let attrs = try fm.attributesOfItem(atPath: dir.path)
+            guard attrs[.type] as? FileAttributeType == .typeDirectory,
+                  attrs[.ownerAccountID] as? UInt32 == getuid() else { return nil }
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            let target = free(name, in: dir)
+            try fm.copyItem(at: url, to: target)
+            return target
+        } catch { return nil }
     }
 
     /// "Picture.png", then "Picture 2.png".

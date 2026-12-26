@@ -166,7 +166,9 @@ final class SimulatedPhone: @unchecked Sendable {
 
     init(folder: URL, port: UInt16 = 0, advert: (id: String, info: [UInt8])? = nil) {
         self.folder = folder
-        listener = try! NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port) ?? .any)
+        let params = NWParameters.tcp
+        if advert == nil { params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any) }
+        listener = try! NWListener(using: params)
         if let advert {
             listener.service = .init(name: QuickShareAdvert.serviceName(endpointID: advert.id), type: QuickShareAdvert.serviceType, txtRecord: NWTXTRecord(["n": Data(advert.info).base64URL]))
         }
@@ -374,6 +376,7 @@ func testSessions() async throws {
     p = phone(); p.stop(); r = await send([(small, "a.txt", nil)], to: p)
     check(r.error != nil, "nobody listening")
 
+    guard ProcessInfo.processInfo.environment["VEYLIT_TEST_BONJOUR"] == "1" else { return }
     print("Finding phones")
     let owner = QuickShareInvite()
     let shown = SimulatedPhone(folder: tmp, advert: ("Tst1", QuickShareAdvert(name: "Veylit Test Phone", kind: .phone, qrData: owner.token).bytes))

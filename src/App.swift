@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        Help.launched(knownUser: P.bool("onboarded", false) || P.defaults.object(forKey: "updateLastChecked") != nil)
+        Help.launched(knownUser: P.bool("onboarded", false))
         let env = ProcessInfo.processInfo.environment
         island = env["VEYLIT_SKIP_PANEL"] == nil ? IslandController() : nil
         SecondPlayer.shared.start()
@@ -43,8 +43,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PrivacyGuard.shared.start(); WindowDrag.shared.sync(); Unlock.shared.watch()
         NSApp.servicesProvider = dropServices
         NSUpdateDynamicServices()
-        if env["VEYLIT_SKIP_UPDATES"] == nil { Updater.shared.start() }
-        if env["VEYLIT_SKIP_STATS"] == nil { Stats.shared.start() }
 
         // One gentle 1 Hz clock for timers and alarms. Views that show live
         // time use their own TimelineViews, so this never redraws the island.
@@ -77,8 +75,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { openSettings(); return true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        NoteWindow.shared.commitIfOpen()
+        guard NotesModel.shared.saveFailed else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Some changes could not be saved to encrypted notes."
+        alert.informativeText = "Cancel to retry saving before you quit."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Without Saving")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        Updater.shared.installOnQuitIfReady()
+        NoteWindow.shared.commitIfOpen()
         MediaEngine.shared.stop(); Activities.shared.awake = false
     }
 
@@ -94,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             image.isTemplate = true
             button.image = image
-            button.setAccessibilityLabel("Veylit")
+            button.setAccessibilityLabel("Veylit Local")
         }
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector, _ key: String = "") { let m = menu.addItem(withTitle: title, action: action, keyEquivalent: key); m.target = self }
@@ -111,28 +120,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.items[i].attributedTitle = attributed
         }
         menu.addItem(.separator())
-        add("Check for Updates…", #selector(checkForUpdates))
         add("Take the Tour", #selector(showTour))
         add("Settings…", #selector(openSettingsAction), ",")
         menu.addItem(.separator())
-        add("Quit Veylit", #selector(quit), "q")
+        add("Quit Veylit Local", #selector(quit), "q")
         item.menu = menu
         statusItem = item
     }
 
     @objc private func openSettingsAction() { openSettings() }
-    @objc private func checkForUpdates() {
-        if case .ready = Updater.shared.state { Updater.shared.installAndRelaunch(); return }
-        Updater.shared.check(userInitiated: true)
-        openSettings(pane: .about)
-    }
 
     func openSettings(pane: SettingsPane? = nil) {
         if let pane { SettingsRoot.initialPane = pane; resetSettingsWindow() }
         if settingsWindow == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 540),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            w.title = "Veylit"
+            w.title = "Veylit Local"
             w.titlebarAppearsTransparent = true
             w.toolbarStyle = .unified
             w.contentView = NSHostingView(rootView: SettingsRoot())
@@ -151,33 +154,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func resetSettingsWindow() { settingsWindow?.close(); settingsWindow = nil }
 
-    func snapshotSettings(to path: String) {
-        guard let view = settingsWindow?.contentView?.superview ?? settingsWindow?.contentView,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-    }
-
+    // Opt-in Shortcuts messages only. External URLs cannot stage files, show
+    // personal windows, trigger debug tools or change the privacy setting.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme == "veylit" {
+        guard P.bool("allowLocalAlerts", false), Unlock.canPresent else { return }
+        for url in urls where url.scheme == "veylit-local" {
             switch url.host {
-            case "timer": Activities.shared.start(); island?.open(.focus)
-            case "alarm": island?.open(.today)
             case "notify": LiveCenter.shared.receive(url)
             case "activity": LiveCenter.shared.receiveActivity(url)
-            case "clipboard": ClipboardController.shared.show()
-            case "shelf": island?.open(.shelf)
-            case "note": NoteWindow.shared.show()
-            case "recent": island?.open(.recent)
-            case "spaces": if P.spaces { island?.open(.spaces) }
-            case "drop":
-                // veylit://drop?path=/Users/me/file.pdf&path=…  stages files and opens Drop.
-                let paths = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "path" }.compactMap(\.value) ?? []
-                if P.drop { DropModel.shared.stage(paths.map { URL(fileURLWithPath: $0) }); island?.open(.drop) }
-            case "privacy": PrivacyGuard.shared.manualToggle(); Activities.shared.privacy = true
-            case "settings": openSettings()
-            case "debug": if P.bool("debugURLs", false) { Debug.handle(url) }
-            default: island?.open(IslandModel.shared.tab)
+            default: break
             }
         }
     }
@@ -241,165 +226,4 @@ final class HotKeys {
     }
 
     deinit { for key in keys { UnregisterEventHotKey(key) }; if let handler { RemoveEventHandler(handler) } }
-}
-
-// MARK: - Developer helpers
-// Enable with: defaults write app.veylit.mac debugURLs -bool YES
-// Then e.g.  open "veylit://debug/demo"   or   open "veylit://debug/snapshot?path=/tmp/island.png&mode=expanded&tab=media"
-
-@MainActor
-enum Debug {
-    static func handle(_ url: URL) {
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        func q(_ name: String) -> String? { items.first { $0.name == name }?.value }
-        let model = IslandModel.shared
-        if let solid = q("solid") { DebugFlags.solidGlass = solid == "1" }
-        if let tab = q("tab").flatMap(IslandTab.init(rawValue:)) { model.tab = tab; model.userChoseTab = true }
-        if let style = q("style").flatMap(IslandStyle.init(rawValue:)) { model.setStyle(style); IslandController.shared?.layout() }
-        if let hud = q("hud") {
-            model.showHUD(hud == "brightness" ? .brightness : (hud == "battery" ? .battery : .volume), value: Double(q("value") ?? "0.6") ?? 0.6, charging: true, seconds: 60)
-        }
-        switch q("mode") {
-        case "expanded": model.clearPeek(); model.mode = .expanded; model.pinned = true
-        case "peek": model.mode = .compact; model.showPeek(.track, seconds: 60)
-        case "compact": model.mode = .compact; model.clearPeek()
-        default: break
-        }
-        switch url.path {
-        case "/demo":
-            demoMedia(playing: q("playing") != "0")
-            if let other = q("second") { SecondPlayer.shared.heard("com.spotify.client", title: other, artist: "Bonobo", state: "Playing") }
-        case "/clear": MediaModel.shared.active = false; MediaModel.shared.playing = false
-        case "/notice": LiveCenter.shared.post(title: q("title") ?? "Your export is ready", detail: q("detail") ?? "Sample alert", kind: q("kind") ?? "preview", notify: false)
-        case "/files":
-            let files = (q("paths") ?? "").split(separator: ",").map { URL(fileURLWithPath: String($0)) }
-            Activities.shared.files = files.filter { FileManager.default.fileExists(atPath: $0.path) }
-        case "/activity":
-            LiveCenter.shared.upsertActivity(LiveActivity(id: "demo", app: q("app") ?? "Uber", symbol: q("symbol") ?? "car.fill",
-                                                          title: q("title") ?? "Tunde is arriving", detail: q("detail") ?? "Toyota Corolla · 4 min away",
-                                                          progress: q("progress").flatMap(Double.init), source: .iphone))
-        case "/endactivity": LiveCenter.shared.endActivity("demo")
-        case "/device":
-            let d = BTDevice(id: "demo", name: q("name") ?? "Eric's AirPods Pro", kind: .airpodsPro, connected: true, single: nil, left: 82, right: 76, caseLevel: 54)
-            DevicesModel.shared.lastConnected = d
-            if !DevicesModel.shared.devices.contains(where: { $0.id == "demo" }) { DevicesModel.shared.devices.insert(d, at: 0) }
-            if q("peek") != "0" { model.showPeek(.device, seconds: 60) }
-        case "/privacy":
-            withAnimation { Activities.shared.privacy = q("on") != "0" }
-            if q("on") != "0" { model.showPeek(.privacy, seconds: 60) }
-        case "/clips":
-            DebugFlags.solidGlass = q("solid") == "1"
-            ClipboardController.shared.show()
-            if let i = q("select").flatMap(Int.init) { ClipboardModel.shared.selection = i }
-            if let path = q("path") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { ClipboardController.shared.snapshot(to: path) }
-            }
-        case "/light":
-            switch q("play") {
-            case "unplug": LivingLight.shared.play(.unplug)
-            case "wake": LivingLight.shared.play(.wake(q("style").flatMap(WakeStyle.init(rawValue:)) ?? .silk))
-            case "glow": LivingLight.shared.play(.glow(warm: q("warm") == "1"))
-            default: LivingLight.shared.previewPower()
-            }
-        case "/tourframes":
-            guard let scene = TourScene(rawValue: q("scene") ?? ""), let path = q("path") else { break }
-            let fps = Double(q("fps") ?? "") ?? 0
-            if let wall = q("wall").flatMap({ NSImage(contentsOfFile: $0) }) { TourWallpaper.picture = wall }
-            let times = fps > 0 ? (0..<Int(scene.length * fps)).map { Double($0) / fps } : (q("at") ?? "").split(separator: ",").compactMap { Double($0) }
-            Tour.frames(of: scene, at: times, to: path, scale: CGFloat(Double(q("scale") ?? "") ?? 2))
-        case "/tour": Tour.show(); if let path = q("path") { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Tour.snapshot(to: path, step: Int(q("step") ?? "0") ?? 0, after: Double(q("after") ?? "") ?? 1.6, scene: TourScene(rawValue: q("scene") ?? "")) } }
-        case "/note":
-            NoteWindow.shared.show()
-            if q("sidebar") != nil { NotesModel.shared.sidebar = q("sidebar") == "1" }
-            if let path = q("path") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { NoteWindow.shared.snapshot(to: path) } }
-        case "/bench": if let path = q("path") { try? (IslandController.shared?.bench() ?? "").write(toFile: path, atomically: true, encoding: .utf8) }
-        case "/state":
-            // What each floating window says about itself, to check the shortcuts against.
-            guard let path = q("path") else { break }
-            let lines = NSApp.windows.filter { $0 is NSPanel && $0.isVisible }.map { "\(type(of: $0)) key=\($0.isKeyWindow) space=\($0.isOnActiveSpace) seen=\($0.occlusionState.contains(.visible)) alpha=\($0.alphaValue)" }
-            try? (["app active=\(NSApp.isActive) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none") clips=\(ClipboardModel.shared.visible) mode=\(model.mode)"] + lines).joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
-        case "/undo": RecentsModel.shared.undoLast()
-        case "/toggle": HotKeys.perform(1)
-        case "/hideclips": ClipboardController.shared.hide()
-        case "/drop":
-            // Stage files, and optionally add a receiver at host:port (e.g. the
-            // simulated PC from tests/DropTests.swift --simulate-pc).
-            let files = (q("paths") ?? "").split(separator: ",").map { URL(fileURLWithPath: String($0)) }
-            if !files.isEmpty { DropModel.shared.stage(files) }
-            if let host = q("host") { DropModel.shared.addDebugDevice(name: q("name") ?? "SIMULATED-PC", host: host, port: UInt16(q("port") ?? "5040") ?? 5040, type: Int(q("type") ?? "15") ?? 15) }
-            if let port = q("phoneport").flatMap(UInt16.init) { DropModel.shared.addDebugPhone(name: q("name") ?? "Test Phone", host: q("phonehost") ?? "127.0.0.1", port: port) }
-            if q("invite") == "1" { DropModel.shared.invitePhone() }
-            if q("guide") != nil { DropModel.shared.showGuide(q("guide") == "setup" ? .setup : .notFound, phone: q("guide") == "phone") }
-            if q("send") == "1", let d = DropModel.shared.devices.first { DropModel.shared.send(to: d) }
-            if q("link") == "1" { DropModel.shared.shareLink() }
-            if q("drag") != nil { model.dropTargeted = true; model.dragZone = q("drag") == "shelf" ? .shelf : .drop }
-            if q("drag") == "off" { model.dropTargeted = false }
-            if let path = q("probe") {
-                // Lists a paired computer's Bluetooth services (read-only SDP query).
-                Task { @MainActor in
-                    var out = ""
-                    for d in (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []) where d.deviceClassMajor == 1 {
-                        let addr = d.addressString ?? ""
-                        out += "\(d.name ?? "?") \(addr) connected=\(d.isConnected())\n"
-                        let r = await DropProbe.services(address: addr)
-                        out += r + "\n"
-                    }
-                    if out.isEmpty { out = "no paired computers; Bluetooth authorization=\(CBManager.authorization.rawValue), paired total=\((IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice])?.map { "\($0.name ?? "?") major=\($0.deviceClassMajor)" } ?? [])" }
-                    try? out.write(toFile: path, atomically: true, encoding: .utf8)
-                }
-            }
-            if let path = q("linkurl") { try? (DropModel.shared.link?.url.absoluteString ?? "").write(toFile: path, atomically: true, encoding: .utf8) }
-            if let path = q("pane") {
-                // Render the Drop settings pane offscreen (the real window's sidebar can't be cached).
-                let host = NSHostingView(rootView: DropPane().frame(width: 600, height: 1500))
-                let w = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 600, height: 1500), styleMask: [.borderless], backing: .buffered, defer: false)
-                w.contentView = host; w.orderFront(nil)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                        host.cacheDisplay(in: host.bounds, to: rep)
-                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-                    }
-                    w.orderOut(nil)
-                }
-            }
-        case "/state":
-            let path = q("path") ?? NSTemporaryDirectory() + "veylit-state.txt"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                try? (IslandController.shared?.debugState ?? "no island").write(toFile: path, atomically: true, encoding: .utf8)
-            }
-        case "/focus": Activities.shared.start(minutes: Int(q("minutes") ?? "25") ?? 25)
-        case "/endfocus": Activities.shared.reset()
-        case "/snapshot":
-            let path = q("path") ?? NSTemporaryDirectory() + "veylit-island.png"
-            DispatchQueue.main.asyncAfter(deadline: .now() + (Double(q("delay") ?? "0.9") ?? 0.9)) { IslandController.shared?.snapshot(to: path) }
-        case "/lock":
-            DebugFlags.solidGlass = q("solid") == "1"
-            let path = q("path") ?? NSTemporaryDirectory() + "veylit-lock.png"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { q("render") == "1" ? LockCards.shared.render(to: path) : LockCards.shared.snapshot(to: path) }
-        case "/settings":
-            if let pane = q("pane").flatMap(SettingsPane.init(rawValue:)) { SettingsRoot.initialPane = pane; AppDelegate.shared?.resetSettingsWindow() }
-            AppDelegate.shared?.openSettings()
-            if let path = q("path") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { AppDelegate.shared?.snapshotSettings(to: path) }
-            }
-        default: break
-        }
-    }
-
-    static func demoMedia(playing: Bool) {
-        let m = MediaModel.shared
-        let art = NSImage(size: NSSize(width: 300, height: 300), flipped: false) { rect in
-            NSGradient(colors: [NSColor(srgbRed: 0.98, green: 0.36, blue: 0.42, alpha: 1), NSColor(srgbRed: 0.42, green: 0.22, blue: 0.86, alpha: 1)])?.draw(in: rect, angle: -45)
-            NSColor.white.withAlphaComponent(0.85).setFill()
-            NSBezierPath(ovalIn: rect.insetBy(dx: 110, dy: 110)).fill()
-            return true
-        }
-        m.title = "Midnight City"; m.artist = "M83"; m.album = "Hurry Up, We're Dreaming"
-        m.bundleID = "com.apple.Music"; m.appName = "Music"
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Music") { m.appIcon = NSWorkspace.shared.icon(forFile: url.path) }
-        m.artwork = art
-        if let accent = art.islandAccent() { m.accentNS = accent; m.accent = Color(nsColor: accent) }
-        m.duration = 244; m.elapsedBase = 62; m.stamp = Date(); m.rate = playing ? 1 : 0
-        m.active = true; m.playing = playing; m.trackKey = "demo"
-    }
 }

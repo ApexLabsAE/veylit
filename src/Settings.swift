@@ -351,10 +351,10 @@ private struct MediaPane: View {
 // MARK: Today & Alerts
 
 private struct TodayPane: View {
-    @AppStorage("showCalendar") private var calendar = true
+    @AppStorage("showCalendar") private var calendar = false
     @AppStorage("mirrorBanners") private var mirror = false
     @AppStorage("allowLocalAlerts") private var local = false
-    @AppStorage("iphoneActivities") private var iphone = true
+    @AppStorage("iphoneActivities") private var iphone = false
     @AppStorage("clearShelf") private var clearShelf = true
     var body: some View {
         let cal = CalendarModel.shared, live = LiveCenter.shared
@@ -378,6 +378,9 @@ private struct TodayPane: View {
             }
             Section {
                 Toggle("Show iPhone Live Activities", isOn: $iphone)
+                    .onChange(of: iphone) { _, on in
+                        if !on { for item in live.activities where item.source == .iphone { live.endActivity(item.id) } }
+                    }
                 AccessibilityRow(reason: "Lets Veylit read the Live Activities macOS shows in the menu bar.")
             } header: {
                 Text("iPhone Live Activities")
@@ -392,7 +395,8 @@ private struct TodayPane: View {
                 if mirror { Text(live.bridgeStatus).font(.caption).foregroundStyle(.secondary) }
                 Toggle("Allow Shortcuts to post alerts and activities", isOn: $local)
                 if local {
-                    Text("veylit://notify?title=…&body=…   ·   veylit://activity?id=…&title=…&detail=…&progress=0.5").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("Any app or website can request these alerts. Treat messages as unverified.").font(.caption)
+                    Text("veylit-local://notify?title=…&body=…   ·   veylit-local://activity?id=…&title=…&detail=…&progress=0.5").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 HStack {
                     Button("Show a sample alert") { live.post(title: "Your export is ready", detail: "A sample alert from Veylit", kind: "preview", notify: false) }
@@ -410,13 +414,13 @@ private struct TodayPane: View {
 // MARK: Devices
 
 private struct DevicesPane: View {
-    @AppStorage("bluetoothCards") private var enabled = true
+    @AppStorage("bluetoothCards") private var enabled = false
     var body: some View {
         let model = DevicesModel.shared
         Form {
             Section { PaneHeader(pane: .devices, detail: "When AirPods or other Bluetooth devices connect, the island shows them with their battery. Click the battery in the island for all your devices.") }
             Section {
-                Toggle("Show devices when they connect", isOn: $enabled).onChange(of: enabled) { _, v in if v { BluetoothEngine.shared.start() } }
+                Toggle("Show devices when they connect", isOn: $enabled).onChange(of: enabled) { _, v in if v { BluetoothEngine.shared.start() } else { BluetoothEngine.shared.stop() } }
             }
             Section("Connected") {
                 if model.connected.isEmpty { Text("Nothing connected right now.").foregroundStyle(.secondary) }
@@ -435,22 +439,23 @@ private struct DevicesPane: View {
 // MARK: Clipboard
 
 private struct ClipboardPane: View {
-    @AppStorage("clipboardHistory") private var enabled = true
-    @AppStorage("clipWords") private var words = true
-    @AppStorage("clipLinkPreviews") private var previews = true
-    @AppStorage("undoHistory") private var undo = true
+    @AppStorage("clipboardHistory") private var enabled = false
+    @AppStorage("clipWords") private var words = false
+    @AppStorage("clipLinkPreviews") private var previews = false
+    @AppStorage("undoHistory") private var undo = false
     @AppStorage("historyHours") private var hours = 24.0
     var body: some View {
         Form {
             Section { PaneHeader(pane: .clipboard, detail: "What you copied, closed and moved, ready to bring back. ⌃⌥V opens your copies. The Undo tab in the island has the rest.") }
             Section {
-                Toggle("Keep clipboard history", isOn: $enabled)
+                Toggle("Keep clipboard history in memory", isOn: $enabled)
+                    .onChange(of: enabled) { _, _ in ClipboardModel.shared.start() }
                 Toggle("Find words inside copied images", isOn: $words).disabled(!enabled)
-                Toggle("Preview copied links", isOn: $previews).disabled(!enabled)
-                Button("Open Clipboard History (⌃⌥V)") { ClipboardController.shared.show() }
+                Toggle("Offer a Load Preview button for web links", isOn: $previews).disabled(!enabled)
+                Button("Open Clipboard History (⌃⌥V)") { ClipboardController.shared.show() }.disabled(!enabled)
                 AccessibilityRow(reason: "Lets Veylit paste for you. Without it, clips are copied and you press ⌘V.")
             } header: { Text("Copies") } footer: {
-                Text("When you select a copied link, Veylit visits it to show the page or play a few quiet seconds of the video. It never signs in, keeps no cookies, and waits for your click on links that look private.")
+                Text("Links stay offline until you click Load Preview or open them. Password manager exclusions are best effort. Pause collection before copying secrets.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -460,12 +465,12 @@ private struct ClipboardPane: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Picker("Keep for", selection: $hours) { Text("24 hours").tag(24.0); Text("7 days").tag(168.0) }
+                Picker("Keep for up to", selection: $hours) { Text("24 hours").tag(24.0); Text("7 days").tag(168.0) }
                     .onChange(of: hours) { _, _ in RecentsModel.shared.prune(); ClipboardModel.shared.prune() }
-                LabeledContent("Saved now") { Text("\(ClipboardModel.shared.items.count) copies, \(RecentsModel.shared.actions.count) to undo").foregroundStyle(.secondary) }
-                Button("Clear Everything (Keep Pinned)", role: .destructive) { ClipboardModel.shared.clear(keepPinned: true); RecentsModel.shared.clear() }
+                LabeledContent("In memory") { Text("\(ClipboardModel.shared.items.count) copies, \(RecentsModel.shared.actions.count) to undo").foregroundStyle(.secondary) }
+                Button("Clear All History Including Pins", role: .destructive) { ClipboardModel.shared.clear(keepPinned: false); RecentsModel.shared.clear() }
             } header: { Text("Your history") } footer: {
-                Text("Stored only on this Mac. Undo keeps names and places, never what's inside a file. Passwords from 1Password, Bitwarden, Passwords and anything marked private are never saved, and nothing is recorded while Privacy is on. Pinned copies stay until you delete them.")
+                Text("Both histories are cleared on quit or when turned off. Privacy mode pauses new entries and hides the clipboard window. Pins last until you clear them, disable history or quit.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -491,7 +496,7 @@ private struct NotesPane: View {
                 Toggle("Save to Apple Notes", isOn: Binding(get: { m.connected }, set: { $0 ? m.connect() : m.disconnect() }))
                 if m.refused { Button("Allow in System Settings…") { m.openPermission() } }
             } header: { Text("Apple Notes") } footer: {
-                Text("New notes go to your Notes app, and you can open your existing ones from the side panel. macOS asks once. Notes with checklists, tables, scans or sharing open in Apple Notes instead, so nothing in them is lost. Without this, notes stay in Veylit on this Mac.")
+                Text("New notes go to your Notes app, and you can open your existing ones from the side panel. macOS asks once. Notes with checklists, tables, scans or sharing open in Apple Notes instead, so nothing in them is lost. Connecting sends all pending local notes to your default Notes account, which may sync to iCloud. Local notes use Keychain-backed encryption.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -512,7 +517,7 @@ private struct PrivacyPane: View {
                 LockToggle(title: "Lock clipboard history", place: .clips)
                 LockToggle(title: "Lock notes", place: .notes)
             } header: { Text("Touch ID") } footer: {
-                Text("Asks for Touch ID or your Mac's password before opening them. One yes lasts five minutes, or until your Mac locks. macOS does the check; Veylit never sees your fingerprint or password.")
+                Text("Asks for Touch ID or your Mac's password before opening them. Each protected window asks on every open. macOS does the check; Veylit never sees your fingerprint or password.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Turn Privacy on automatically when") {
@@ -548,8 +553,8 @@ private struct LockToggle: View {
 // MARK: Lock Screen
 
 private struct LockPane: View {
-    @AppStorage("lockCards") private var enabled = true
-    @AppStorage("lockTitles") private var titles = true
+    @AppStorage("lockCards") private var enabled = false
+    @AppStorage("lockTitles") private var titles = false
     var body: some View {
         Form {
             Section { PaneHeader(pane: .lockScreen, detail: "See what's playing and control it without unlocking. When nothing is playing, you'll see your focus timer or alarm.") }
@@ -570,30 +575,18 @@ private struct LockPane: View {
 // MARK: About
 
 private struct AboutPane: View {
-    @AppStorage("updateAutoCheck") private var autoCheck = true
-    @AppStorage("updateAutoDownload") private var autoDownload = true
-    @AppStorage("shareAnonymousStats") private var shareStats = true
     var body: some View {
-        let u = Updater.shared
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Local"
         VStack(spacing: 10) {
             Spacer()
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 112, height: 112)
                 .shadow(color: .black.opacity(0.2), radius: 12, y: 6)
-            Text("Veylit").font(.system(size: 28, weight: .bold))
-            Text("Version \(Updater.currentVersion)").foregroundStyle(.secondary)
-            Text("A Dynamic Island for your Mac. Local, private and open source.")
+            Text("Veylit Local").font(.system(size: 28, weight: .bold))
+            Text("Based on Veylit \(version)").foregroundStyle(.secondary)
+            Text("Updates are manual. Rebuild from the reviewed fork to update this copy.")
                 .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 4)
-            UpdateBox().padding(.top, 10)
-            HStack(spacing: 16) {
-                Toggle("Check for updates automatically", isOn: $autoCheck)
-                Toggle("Download and install them", isOn: $autoDownload).disabled(!autoCheck)
-            }
-            .toggleStyle(.checkbox).font(.system(size: 12)).padding(.top, 2)
-            Toggle("Count this Mac anonymously", isOn: $shareStats)
-                .toggleStyle(.checkbox).font(.system(size: 12))
-                .help("Once a day Veylit sends a random ID, its version, the macOS version and the chip type, so we know how many Macs use it. Nothing about you or what you do.")
             HStack(spacing: 10) {
-                Link("Source on GitHub", destination: URL(string: "https://github.com/code-savan/veylit")!)
+                Link("Fork on GitHub", destination: URL(string: "https://github.com/ApexLabsAE/veylit")!)
                 Text("·").foregroundStyle(.tertiary)
                 Link("Support Veylit", destination: URL(string: "https://selar.com/showlove/veylit?currency=USD")!)
                 Text("·").foregroundStyle(.tertiary)
@@ -603,46 +596,10 @@ private struct AboutPane: View {
             }
             .font(.system(size: 11)).padding(.top, 8)
             Spacer()
-            Text("MIT licensed. No accounts, no ads, nothing about you leaves this Mac. Update checks ask GitHub once a day; the anonymous count sends a random ID and version numbers.")
+            Text("No usage reporting. Clipboard and Undo history are optional and kept in memory. Local notes are encrypted. Apple Notes sync and file sharing are optional.")
                 .multilineTextAlignment(.center).frame(maxWidth: 520)
                 .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.bottom, 16)
-            let _ = u.state
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/// Update status with one clear action.
-private struct UpdateBox: View {
-    var body: some View {
-        let u = Updater.shared
-        HStack(spacing: 10) {
-            switch u.state {
-            case .checking:
-                ProgressView().controlSize(.small); Text("Checking for updates…").foregroundStyle(.secondary)
-            case .downloading(let p):
-                ProgressView(value: p).frame(width: 140); Text("Downloading update…").foregroundStyle(.secondary)
-            case .available(let v):
-                Text("Veylit \(v) is available.")
-                Button("Download") { u.download() }
-            case .ready(let v):
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Veylit \(v) is ready.")
-                Button("Restart to Update") { u.installAndRelaunch() }.buttonStyle(.borderedProminent)
-            case .upToDate:
-                Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
-                Text("Veylit is up to date.").foregroundStyle(.secondary)
-                Button("Check Again") { u.check(userInitiated: true) }
-            case .failed(let m):
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text(m).foregroundStyle(.secondary).lineLimit(2)
-                Button("Try Again") { u.check(userInitiated: true) }
-            case .idle:
-                Button("Check for Updates") { u.check(userInitiated: true) }
-                if let d = u.lastChecked { Text("Last checked \(d.formatted(.relative(presentation: .named)))").foregroundStyle(.tertiary) }
-            }
-        }
-        .font(.system(size: 12))
-        .frame(height: 28)
     }
 }

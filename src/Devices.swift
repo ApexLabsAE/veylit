@@ -111,8 +111,23 @@ final class BluetoothEngine: NSObject, CBCentralManagerDelegate {
         }
     }
 
+    func stop() {
+        started = false
+        timer?.invalidate()
+        timer = nil
+        central?.delegate = nil
+        central = nil
+        connectNote?.unregister()
+        connectNote = nil
+        for note in disconnectNotes.values { note.unregister() }
+        disconnectNotes.removeAll()
+        DevicesModel.shared.devices = []
+        DevicesModel.shared.lastConnected = nil
+        DevicesModel.shared.status = "Bluetooth cards are off."
+    }
+
     private func begin() {
-        guard !started else { return }
+        guard P.bluetooth, !started else { return }
         started = true
         DevicesModel.shared.status = "Bluetooth devices appear here when they connect."
         connectNote = IOBluetoothDevice.register(forConnectNotifications: self, selector: #selector(connected(_:device:)))
@@ -124,6 +139,7 @@ final class BluetoothEngine: NSObject, CBCentralManagerDelegate {
     }
 
     @objc private func connected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        guard started, P.bluetooth else { return }
         let address = device.addressString ?? UUID().uuidString
         if disconnectNotes[address] == nil {
             disconnectNotes[address] = device.register(forDisconnectNotification: self, selector: #selector(disconnected(_:device:)))
@@ -145,6 +161,7 @@ final class BluetoothEngine: NSObject, CBCentralManagerDelegate {
     }
 
     func refresh(announce address: String?) {
+        guard started, P.bluetooth else { return }
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         let list: [BTDevice] = paired.compactMap { d in
             guard let name = d.name, let id = d.addressString else { return nil }
@@ -167,11 +184,13 @@ final class BluetoothEngine: NSObject, CBCentralManagerDelegate {
     }
 
     func connect(_ id: String) {
-        guard let device = IOBluetoothDevice(addressString: id) else { return }
+        guard P.bluetooth, let device = IOBluetoothDevice(addressString: id) else { return }
         DevicesModel.shared.status = "Connecting to \(device.name ?? "device")…"
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = device.openConnection()
+            guard P.bluetooth, let connection = IOBluetoothDevice(addressString: id) else { return }
+            let result = connection.openConnection()
             Task { @MainActor in
+                guard P.bluetooth else { return }
                 DevicesModel.shared.status = result == kIOReturnSuccess ? "Connected." : "Couldn't connect. Is it nearby and switched on?"
                 BluetoothEngine.shared.refresh(announce: nil)
             }
@@ -179,7 +198,7 @@ final class BluetoothEngine: NSObject, CBCentralManagerDelegate {
     }
 
     func disconnect(_ id: String) {
-        guard let device = IOBluetoothDevice(addressString: id) else { return }
+        guard P.bluetooth, let device = IOBluetoothDevice(addressString: id) else { return }
         device.closeConnection()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { BluetoothEngine.shared.refresh(announce: nil) }
     }

@@ -7,8 +7,7 @@
 //      if it can't move
 // Both end in Windows' own Accept/Decline prompt. Veylit only falls back from
 // 1 to 2 if the PC couldn't be reached at all, never after the person on the
-// PC has been asked. Bluetooth file transfer (OBEX) and the download link need
-// a step on the PC, so they are only used when chosen.
+// PC has been asked. Bluetooth file transfer (OBEX) requires separate opt-in.
 //
 // Android phones have one way in, Quick Share over the local network. A phone
 // is in sight while its Quick Share screen is open, or once it has scanned the
@@ -23,14 +22,13 @@ import IOBluetooth
 import QuickLookThumbnailing
 
 enum DropMethod: String, Codable, CaseIterable, Identifiable {
-    case wifi, bluetooth, bluetoothPush, link, quickShare
+    case wifi, bluetooth, bluetoothPush, quickShare
     var id: String { rawValue }
     var title: String {
         switch self {
         case .wifi: return "Wi-Fi"
         case .bluetooth: return "Bluetooth"
         case .bluetoothPush: return "Bluetooth file transfer"
-        case .link: return "Download link"
         case .quickShare: return "Quick Share"
         }
     }
@@ -39,7 +37,6 @@ enum DropMethod: String, Codable, CaseIterable, Identifiable {
         case .wifi: return "Wi-Fi"
         case .bluetooth: return "Bluetooth"
         case .bluetoothPush: return "Bluetooth · slow"
-        case .link: return "Link"
         case .quickShare: return "Wi-Fi"
         }
     }
@@ -47,7 +44,6 @@ enum DropMethod: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .wifi, .quickShare: return "wifi"
         case .bluetooth, .bluetoothPush: return "antenna.radiowaves.left.and.right"
-        case .link: return "link"
         }
     }
     /// Goes over the local network, straight to the device.
@@ -67,25 +63,22 @@ enum DropPreference: String, CaseIterable, Identifiable {
 }
 
 extension P {
-    static var drop: Bool { bool("dropEnabled", true) }
-    static var dropAutoDiscover: Bool { bool("dropAutoDiscover", true) }
+    static var drop: Bool { bool("dropEnabled", false) }
+    static var dropAutoDiscover: Bool { bool("dropAutoDiscover", false) }
     static var dropPreference: DropPreference { DropPreference(rawValue: defaults.string(forKey: "dropPreference") ?? "") ?? .automatic }
-    static var dropBluetoothPush: Bool { bool("dropBluetoothPush", true) }
-    static var dropLink: Bool { bool("dropLink", true) }
+    static var dropBluetoothPush: Bool { bool("dropBluetoothPush", false) }
     /// The test copy shows how fast the PC asks for data, and can try sending ahead.
     static let testCopy = Bundle.main.bundleIdentifier?.hasSuffix(".test") == true
-    /// Where Veylit keeps its own files. A test copy gets a folder of its own, so it never touches real notes or clipboard history.
     /// Test copies and test programs keep to a folder of their own.
-    private static let realApp = Bundle.main.bundleIdentifier == "app.veylit.mac"
+    private static let realApp = Bundle.main.bundleIdentifier == "ae.apexlabs.veylit.local"
     nonisolated(unsafe) static var supportRoot: URL?   // set by tests
     static func support(_ name: String) -> URL {
         if let supportRoot { return supportRoot.appendingPathComponent(name, isDirectory: true) }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("\(realApp ? "Veylit" : "Veylit Test")/\(name)", isDirectory: true)
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("\(realApp ? "Veylit Local" : "Veylit Local Test")/\(name)", isDirectory: true)
     }
     static var dropSendAhead: Bool { testCopy && bool("dropSendAhead", false) }
-    static var dropLinkMinutes: Double { double("dropLinkMinutes", 15) }
     static var dropNotify: Bool { bool("dropNotify", true) }
-    static var dropKeepHistory: Bool { bool("dropKeepHistory", true) }
+    static var dropKeepHistory: Bool { bool("dropKeepHistory", false) }
 }
 
 extension Ink {
@@ -199,8 +192,6 @@ final class DropTransfer: Identifiable {
     var trouble: DropTrouble?
     /// The other device has been asked for a while without an answer.
     var waitingLong = false
-    /// Sending, with over a minute to go: a link would likely be quicker.
-    var slowGoing = false
     var thumbnail: NSImage?
     var started = Date()
     var sendingSince: Date?
@@ -233,16 +224,6 @@ final class ProgressCounter: @unchecked Sendable {
     func get() -> UInt64 { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-struct DropLinkState {
-    var url: URL
-    var qr: NSImage?
-    var expires: Date
-    var names: [String]
-    var bytes: UInt64
-    var downloads = 0
-    var served: UInt64 = 0
-}
-
 /// A code on show for a phone to scan. Good for one send.
 struct DropPhoneInvite {
     let invite: QuickShareInvite
@@ -259,7 +240,6 @@ final class DropModel {
     private(set) var stagedBytes: UInt64 = 0
     var devices: [DropDevice] = []
     var transfers: [DropTransfer] = []
-    var link: DropLinkState?
     private(set) var phoneInvite: DropPhoneInvite?
     var discovering = false
     var bluetoothNote: String?
@@ -280,7 +260,6 @@ final class DropModel {
     @ObservationIgnored private let lan = CDPLANDiscovery()
     @ObservationIgnored private let beacons = CDPBeaconScanner()
     @ObservationIgnored private let phones = QuickShareDiscovery()
-    @ObservationIgnored private let server = DropLinkServer()
     @ObservationIgnored private var phonesInSight: [QuickShareDiscovery.Found] = []
     @ObservationIgnored private var silentPhones = SilentPhones()
     @ObservationIgnored private var demand = 0
@@ -293,7 +272,7 @@ final class DropModel {
     static var macName: String { Host.current().localizedName ?? "Mac" }
 
     private init() {
-        load()
+        if P.drop { load() }
         lan.onFound = { found in Task { @MainActor in DropModel.shared.found(lan: found) } }
         beacons.onFound = { found in Task { @MainActor in DropModel.shared.found(beacon: found) } }
         phones.onChange = { found in Task { @MainActor in DropModel.shared.found(phones: found) } }
@@ -309,16 +288,14 @@ final class DropModel {
                 }
             }
         }
-        server.onEvent = { e in Task { @MainActor in DropModel.shared.linkEvent(e) } }
     }
 
     var activeTransfer: DropTransfer? { transfers.first { $0.active } }
-    /// Big enough that the link's speed is worth opening a browser for.
-    var linkIsBest: Bool { P.dropLink && stagedBytes >= 100_000_000 }
 
     // MARK: staging
 
     func stage(_ urls: [URL]) {
+        guard P.drop, !storageBlocked, Unlock.canPresent else { return }
         let fresh = urls.filter { u in u.isFileURL && FileManager.default.fileExists(atPath: u.path) && !staged.contains(u) }
         guard !fresh.isEmpty else { return }
         withAnimation(Motion.pick(Motion.morph)) {
@@ -327,8 +304,10 @@ final class DropModel {
         }
         guidePinnedIsland = false
         lastError = nil
-        beginDiscovery()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in self?.endDiscovery() }
+        if P.dropAutoDiscover {
+            beginDiscovery()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in self?.endDiscovery() }
+        }
     }
 
     func unstage(_ url: URL) { withAnimation(Motion.pick(Motion.morph)) { staged.removeAll { $0 == url } } }
@@ -339,7 +318,7 @@ final class DropModel {
     /// Discovery runs only while someone is looking (the Drop tab is open, or
     /// files are being dragged), to keep the radio quiet otherwise.
     func beginDiscovery() {
-        guard P.drop else { return }
+        guard P.drop, !storageBlocked, Unlock.canPresent else { return }
         demand += 1
         guard demand == 1 else { return }
         discovering = true
@@ -352,6 +331,24 @@ final class DropModel {
         let t = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { DropModel.shared.expire() } }
         RunLoop.main.add(t, forMode: .common)
         sweep = t
+    }
+
+    func configure(enabled: Bool) {
+        if enabled {
+            if !loaded || storageBlocked { load() }
+        } else {
+            stopDiscovery()
+            for transfer in transfers where transfer.active { cancel(transfer) }
+            clearStaged()
+        }
+    }
+
+    func stopDiscovery() {
+        closeInvite()
+        demand = 1
+        endDiscovery()
+        devices.removeAll()
+        phonesInSight.removeAll()
     }
 
     func endDiscovery() {
@@ -379,6 +376,8 @@ final class DropModel {
     func requestBluetooth() { beacons.start(prompt: true); bluetoothNote = nil }
 
     func rescan() {
+        guard P.drop, !storageBlocked, Unlock.canPresent else { return }
+        if !discovering { beginDiscovery(); return }
         lan.stop(); phones.stop(); beacons.stop()
         searchStarted()
         lan.start(); phones.start(); beacons.start(); refreshPaired()
@@ -497,16 +496,18 @@ final class DropModel {
 
     /// The order to try for a device, honouring the person's preference.
     func plan(for d: DropDevice, forced: DropMethod?) -> [DropMethod] {
+        if forced == .bluetoothPush && !P.dropBluetoothPush { return [] }
         if let forced { return d.methods.contains(forced) ? [forced] : [] }
         if d.isPhone { return P.dropPreference == .bluetooth ? [] : [.quickShare] }
         switch P.dropPreference {
-        case .automatic: return d.nearbyMethods.isEmpty ? (d.pairedAddress != nil ? [.bluetoothPush] : []) : d.nearbyMethods
+        case .automatic: return d.nearbyMethods.isEmpty ? (P.dropBluetoothPush && d.pairedAddress != nil ? [.bluetoothPush] : []) : d.nearbyMethods
         case .wifi: return d.lanAddress != nil ? [.wifi] : []
-        case .bluetooth: return d.beaconAddress != nil ? [.bluetooth] : (d.pairedAddress != nil ? [.bluetoothPush] : [])
+        case .bluetooth: return d.beaconAddress != nil ? [.bluetooth] : (P.dropBluetoothPush && d.pairedAddress != nil ? [.bluetoothPush] : [])
         }
     }
 
     func send(to device: DropDevice, method forced: DropMethod? = nil, urls given: [URL]? = nil, invite: QuickShareInvite? = nil) {
+        guard P.drop, loaded, !storageBlocked, Unlock.canPresent else { return }
         Tips.used("drop")
         closeInvite()
         let urls = given ?? staged
@@ -551,14 +552,14 @@ final class DropModel {
     /// Shows a code for a phone to scan. Scanning makes the phone visible to
     /// this Mac, and the staged files go over as soon as it appears.
     func invitePhone() {
-        guard P.drop, !staged.isEmpty, phoneInvite == nil else { return }
+        guard P.drop, !storageBlocked, Unlock.canPresent, !staged.isEmpty, phoneInvite == nil else { return }
         let invite = QuickShareInvite()
         lastError = nil
         beginDiscovery()
         let island = IslandModel.shared
         invitePinnedIsland = !island.pinned
         withAnimation(Motion.pick(Motion.morph)) {
-            phoneInvite = DropPhoneInvite(invite: invite, qr: DropLinkServer.qrImage(for: invite.url, size: 100))
+            phoneInvite = DropPhoneInvite(invite: invite, qr: DropQR.qrImage(for: invite.url, size: 100))
             guide = nil
             island.pinned = true // The next move is on the phone.
         }
@@ -599,7 +600,7 @@ final class DropModel {
             }
         }
         try await sender.run()
-        remember(t.device, method: .quickShare, fingerprint: nil, peerName: nil)
+        remember(t.device, method: .quickShare, fingerprint: nil)
     }
 
     private func run(_ t: DropTransfer, plan: [DropMethod], invite: QuickShareInvite?) async {
@@ -610,6 +611,7 @@ final class DropModel {
             var lastError: Error = DropError.unreachable("\(t.device.name) couldn't be reached.")
             for (i, method) in plan.enumerated() {
                 try Task.checkCancellation()
+                guard P.drop, !storageBlocked, Unlock.canPresent else { throw DropError.cancelled }
                 t.method = method
                 setPhase(t, .connecting)
                 do {
@@ -617,13 +619,13 @@ final class DropModel {
                     case .wifi, .bluetooth: try await runNearby(t, files: prepared, method: method)
                     case .bluetoothPush: try await runPush(t, files: prepared)
                     case .quickShare: try await runQuickShare(t, files: prepared, invite: invite)
-                    case .link: break
                     }
                     finish(t, .done)
                     cleanup(id)
                     return
                 } catch {
                     lastError = error
+                    if case .security = error as? DropError { throw error }
                     // Only fall back if the PC was never asked.
                     let reachedPC = t.phase == .waiting || t.phase == .sending
                     if reachedPC || error is CancellationError || (error as? DropError) == .cancelled || i == plan.count - 1 { throw error }
@@ -674,12 +676,13 @@ final class DropModel {
         if method == .bluetooth { t.note = "Slow over Bluetooth. For Wi-Fi speed, join the Mac's Wi-Fi and set it to Private on the PC" }
         if P.dropSendAhead { sender.sendAhead = 6 }
         defer { if P.testCopy, let pace = sender.pace { t.note = pace } }
-        try await sender.run()
-        let fp = sender.peerCertificate.map(CDPIdentity.fingerprint)
-        remember(device, method: t.method, fingerprint: fp, peerName: sender.peerName, ip: sender.peerNetworkHost)
+        try await sender.run { fingerprint in
+            try self.authorizePC(device, method: method, fingerprint: fingerprint)
+        }
     }
 
     private func runPush(_ t: DropTransfer, files: [DropSendFile]) async throws {
+        guard P.drop, P.dropBluetoothPush, Unlock.canPresent else { throw DropError.cancelled }
         guard let addr = (devices.first { $0.id == t.device.id } ?? t.device).pairedAddress else { throw DropError.unreachable("\(t.device.name) isn't paired with this Mac.") }
         let link = try await RFCOMMLink.open(address: addr, service: IOBluetoothSDPUUID(uuid16: 0x1105), timeout: 15)
         let client = OBEXPushClient(link: link)
@@ -699,7 +702,7 @@ final class DropModel {
             base += f.size
         }
         await client.disconnect()
-        remember(t.device, method: .bluetoothPush, fingerprint: nil, peerName: nil)
+        remember(t.device, method: .bluetoothPush, fingerprint: nil)
     }
 
     /// Opens every file for reading. Android rebuilds folders by itself; for
@@ -802,27 +805,48 @@ final class DropModel {
         IslandModel.shared.showPeek(.drop, seconds: 3.6)
     }
 
-    private func remember(_ d: DropDevice, method: DropMethod, fingerprint: String?, peerName: String?, ip: String? = nil) {
-        Task { @MainActor in
-            var note: String?
-            if let i = self.remembered.firstIndex(where: { $0.id == d.memoryKey }) {
-                if let old = self.remembered[i].fingerprint, let fingerprint, old != fingerprint { note = "This PC presented a different identity than last time." }
-                self.remembered[i].lastUsed = Date(); self.remembered[i].lastMethod = method
-                if let fingerprint { self.remembered[i].fingerprint = fingerprint }
-                if let kind = d.phone?.kind { self.remembered[i].phoneKind = kind }
-                if let t = d.cdpType { self.remembered[i].cdpType = t }
-                if let ip = ip ?? d.lanAddress { self.remembered[i].lastIP = ip }
-            } else {
-                self.remembered.insert(RememberedDevice(id: d.memoryKey, name: d.name, cdpType: d.cdpType, lastMethod: method, lastUsed: Date(), fingerprint: fingerprint, lastIP: ip ?? d.lanAddress, phoneKind: d.phone?.kind), at: 0)
-            }
-            self.lan.setKnownAddresses(self.remembered.compactMap(\.lastIP))
-            if let note, let i = self.history.firstIndex(where: { $0.device == d.name }) { self.history[i].detail = note }
-            self.save()
+    // Bind the identity before offering even filenames. Forget is a separate
+    // user action in Settings. A transfer cannot silently replace a pin.
+    private func authorizePC(_ d: DropDevice, method: DropMethod, fingerprint: String) throws {
+        try Task.checkCancellation()
+        guard P.drop, loaded, !storageBlocked, Unlock.canPresent else { throw DropError.cancelled }
+        let known = remembered.first { $0.id == d.memoryKey }?.fingerprint
+        if try PCTrust.needsConfirmation(known: known, presented: fingerprint) {
+            let alert = NSAlert()
+            alert.messageText = "Trust this PC for Nearby sharing?"
+            alert.informativeText = "Check that you chose the right PC on a trusted network. The name alone cannot identify it.\n\n\(d.name)\n\(fingerprint)"
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Trust and Send")
+            guard alert.runModal() == .alertSecondButtonReturn else { throw DropError.cancelled }
+        }
+        try Task.checkCancellation()
+        guard P.drop, Unlock.canPresent, !storageBlocked,
+              remembered.first(where: { $0.id == d.memoryKey })?.fingerprint == known else { throw DropError.cancelled }
+        guard remember(d, method: method, fingerprint: fingerprint) else {
+            throw DropError.security("device identity could not be saved")
         }
     }
 
-    func forget(_ id: String) { remembered.removeAll { $0.id == id }; save() }
-    func forgetAll() { remembered.removeAll(); save() }
+    @discardableResult private func remember(_ d: DropDevice, method: DropMethod, fingerprint: String?) -> Bool {
+        let previous = remembered
+        if let i = remembered.firstIndex(where: { $0.id == d.memoryKey }) {
+            remembered[i].lastUsed = Date()
+            remembered[i].lastMethod = method
+            if let fingerprint { remembered[i].fingerprint = fingerprint }
+            if let kind = d.phone?.kind { remembered[i].phoneKind = kind }
+            if let t = d.cdpType { remembered[i].cdpType = t }
+            if let ip = d.lanAddress { remembered[i].lastIP = ip }
+        } else {
+            remembered.insert(RememberedDevice(id: d.memoryKey, name: d.name, cdpType: d.cdpType, lastMethod: method,
+                                               lastUsed: Date(), fingerprint: fingerprint, lastIP: d.lanAddress, phoneKind: d.phone?.kind), at: 0)
+        }
+        guard save() else { remembered = previous; return false }
+        lan.setKnownAddresses(remembered.compactMap(\.lastIP))
+        return true
+    }
+
+    func forget(_ id: String) { remembered.removeAll { $0.id == id }; lan.setKnownAddresses(remembered.compactMap(\.lastIP)); save() }
+    func forgetAll() { remembered.removeAll(); lan.setKnownAddresses([]); save() }
     func clearHistory() { history.removeAll(); save() }
 
     // MARK: progress sampling (~12 Hz while something is moving)
@@ -851,14 +875,11 @@ final class DropModel {
                         let inst = Double(b &- last) / dt
                         t.speed = t.speed == 0 ? inst : t.speed * 0.65 + inst * 0.35
                         t.lastSample = (now, b)
-                        if !t.slowGoing, t.method.fast, P.dropLink, let since = t.sendingSince, now.timeIntervalSince(since) > 4, (t.eta ?? 0) > 60 {
-                            withAnimation(Motion.pick(Motion.morph)) { t.slowGoing = true }
-                        }
                     }
                 } else { t.lastSample = (now, b) }
             }
         }
-        if !anyActive && link == nil { ticker?.invalidate(); ticker = nil }
+        if !anyActive { ticker?.invalidate(); ticker = nil }
     }
 
     private func loadThumbnail(_ t: DropTransfer) {
@@ -870,87 +891,38 @@ final class DropModel {
         }
     }
 
-    // MARK: download link
+    // MARK: encrypted device records
 
-    func shareLink(urls given: [URL]? = nil) {
-        guard P.dropLink else { return }
-        let urls = given ?? staged
-        guard !urls.isEmpty else { return }
-        Task {
-            do {
-                let tmp = DropTransfer(device: DropDevice(id: "link", name: "Link"), urls: urls, method: .link, forced: .link)
-                let files = try await prepare(tmp)
-                let minutes = P.dropLinkMinutes
-                let url = try await server.start(files: files, lifetime: minutes * 60, owner: DropModel.macName)
-                withAnimation(Motion.pick(Motion.morph)) {
-                    link = DropLinkState(url: url, qr: DropLinkServer.qrImage(for: url, size: 92), expires: Date().addingTimeInterval(minutes * 60),
-                                         names: files.map(\.name), bytes: files.reduce(0) { $0 + $1.size })
-                    if given == nil { staged.removeAll() }
-                }
-                linkTemp = tmp.id
-                startTicker()
-            } catch {
-                lastError = error.localizedDescription
-            }
-        }
-    }
-    @ObservationIgnored private var linkTemp: UUID?
-
-    /// Stops a slow send and offers the same files as a link instead.
-    func switchToLink(_ t: DropTransfer) {
-        let urls = t.urls
-        cancel(t); dismiss(t)
-        shareLink(urls: urls)
-    }
-
-    func stopLink() {
-        server.stop()
-        endLink(reason: nil)
-    }
-
-    private func endLink(reason: String?) {
-        guard let l = link else { return }
-        if P.dropKeepHistory {
-            history.insert(DropHistoryItem(date: Date(), device: "Download link", method: .link, files: l.names, bytes: l.served, seconds: 0,
-                                           outcome: l.downloads > 0 ? "Downloaded \(l.downloads)×" : "Not downloaded", detail: reason), at: 0)
-            save()
-        }
-        withAnimation(Motion.pick(Motion.morph)) { link = nil }
-        if let id = linkTemp { cleanup(id); linkTemp = nil }
-    }
-
-    private func linkEvent(_ e: DropLinkServer.Event) {
-        switch e {
-        case .progress(let served): link?.served = served
-        case .downloaded:
-            link?.downloads += 1
-            notify("Downloaded", link.map { $0.names.count == 1 ? $0.names[0] : "\($0.names.count) files" } ?? "", symbol: "arrow.down.circle.fill", tint: Ink.focus)
-        case .ended(let reason): endLink(reason: reason)
-        case .started: break
-        }
-    }
-
-    // MARK: persistence
-
-    private static var storeURL: URL {
-        let dir = P.support("Drop")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return dir.appendingPathComponent("drop.json")
-    }
-
+    @ObservationIgnored private lazy var vault = LocalVault(directory: P.support("Drop"), purpose: "devices")
     private struct Store: Codable { var history: [DropHistoryItem]; var remembered: [RememberedDevice] }
+    private var loaded = false
+    private(set) var storageBlocked = false
 
     private func load() {
-        guard let data = try? Data(contentsOf: DropModel.storeURL), let s = try? JSONDecoder().decode(Store.self, from: data) else { return }
-        history = s.history; remembered = s.remembered
-        lan.setKnownAddresses(remembered.compactMap(\.lastIP))
+        do {
+            let record = try vault.load(Store.self)
+            history = P.dropKeepHistory ? record?.history ?? [] : []
+            remembered = record?.remembered ?? []
+            lan.setKnownAddresses(remembered.compactMap(\.lastIP))
+            loaded = true
+            storageBlocked = false
+        } catch {
+            loaded = false
+            storageBlocked = true
+            lastError = "Cannot open encrypted device records. Sending is paused."
+        }
     }
 
-    private func save() {
-        let s = Store(history: P.dropKeepHistory ? history : [], remembered: remembered)
-        guard let data = try? JSONEncoder().encode(s) else { return }
-        try? data.write(to: DropModel.storeURL, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: DropModel.storeURL.path)
+    @discardableResult private func save() -> Bool {
+        guard loaded, !storageBlocked else { return false }
+        do {
+            try vault.save(Store(history: P.dropKeepHistory ? history : [], remembered: remembered))
+            return true
+        } catch {
+            storageBlocked = true
+            lastError = "Cannot save encrypted device records. Sending is paused."
+            return false
+        }
     }
 
     nonisolated static func size(of url: URL) -> UInt64 {

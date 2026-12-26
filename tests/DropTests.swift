@@ -176,7 +176,7 @@ func testCrypto() {
     let (s, subj) = sh(["openssl", "x509", "-inform", "DER", "-in", der.path, "-noout", "-subject"])
     check(s == 0 && String(decoding: subj, as: UTF8.self).contains("Ms-Cdp"), "certificate parses in OpenSSL with CN=Ms-Cdp")
     sh(["openssl", "x509", "-inform", "DER", "-in", der.path, "-out", pem.path])
-    let (vs, vout) = sh(["openssl", "verify", "-no-CApath", "-no-CAstore", "-CAfile", pem.path, pem.path])
+    let (vs, vout) = sh(["openssl", "verify", "-check_ss_sig", "-CAfile", pem.path, pem.path])
     check(vs == 0, "certificate self-signature verifies in OpenSSL (\(String(decoding: vout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))")
     let sig = id.thumbprint(hostNonce: 11, clientNonce: 22)
     check(sig.count == 64, "thumbprint signature is raw r‖s (64 bytes)")
@@ -228,11 +228,18 @@ final class SimulatedWindowsPC: @unchecked Sendable {
         listener.start(queue: q)
         _ = ready.wait(timeout: .now() + 5)
     }
-    func stop() { listener.cancel(); connections.forEach { $0.conn.cancel() } }
+    func stop() {
+        listener.cancel()
+        q.sync {
+            connections.forEach { $0.conn.cancel() }
+            connections.removeAll()
+        }
+    }
 }
 
 final class SimConnection: @unchecked Sendable {
-    unowned let pc: SimulatedWindowsPC
+    // A pending receive may complete after the simulated receiver stops.
+    let pc: SimulatedWindowsPC
     let conn: NWConnection
     var asm = FrameAssembler()
     let kx = CDPKeyExchange()
@@ -482,7 +489,7 @@ func sha(_ url: URL) -> String {
 
 struct RunResult { var error: Error?; var seconds: Double; var accepted = false; var progressEvents = 0; var lastProgress: UInt64 = 0 }
 
-func send(_ urls: [URL], names: [String]? = nil, to pc: SimulatedWindowsPC, cancelAfter: Double? = nil, ahead: Int = 0) async -> RunResult {
+func send(_ urls: [URL], names: [String]? = nil, to pc: SimulatedWindowsPC, cancelAfter: Double? = nil, ahead: Int = 0, authorize: @escaping (String) async throws -> Void = { _ in }) async -> RunResult {
     let identity = CDPIdentity(name: "Veylit Test Mac")
     let start = Date()
     var result = RunResult(seconds: 0)
@@ -496,7 +503,7 @@ func send(_ urls: [URL], names: [String]? = nil, to pc: SimulatedWindowsPC, canc
             switch e { case .accepted: result.accepted = true; case .progress(let b): result.progressEvents += 1; result.lastProgress = b; default: break }
         }
         sender.sendAhead = ahead
-        let task = Task { try await sender.run(acceptTimeout: 5) }
+        let task = Task { try await sender.run(acceptTimeout: 5, authorize: authorize) }
         if let cancelAfter { Task { try? await Task.sleep(nanoseconds: UInt64(cancelAfter * 1e9)); task.cancel() } }
         try await task.value
     } catch { result.error = error }
@@ -541,6 +548,21 @@ func testEndToEnd() async {
         try? FileManager.default.removeItem(at: dst)
         try? FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
         return try! SimulatedWindowsPC(outDir: dst)
+    }
+
+    do {
+        let pc = fresh()
+        let file = makeFile("private.txt", size: 100, in: src)
+        let result = await send([file], to: pc) { presented in
+            _ = try PCTrust.needsConfirmation(known: "previous-identity", presented: presented)
+        }
+        let rejected: Bool
+        if case .security(let message) = result.error as? DropError {
+            rejected = message.contains("identity changed")
+        } else { rejected = false }
+        check(rejected && pc.receivedNames.isEmpty && !result.accepted && result.lastProgress == 0,
+              "changed PC identity stops the transfer before any filenames")
+        pc.stop()
     }
 
     let sizes: [(String, Int)] = [("photo 1MB.jpg", 1 << 20), ("report 10MB.pdf", 10 << 20), ("archive 100MB.zip", 100 << 20), ("video 1GB.mov", 1 << 30)]
@@ -657,7 +679,7 @@ func testIsolated() async {
         do {
             let files = [try DropSendFile(url: file, name: name)]
             let link = try await TCPLink.connect(host: "127.0.0.1", port: port, timeout: 3, queue: DispatchQueue(label: "iso"))
-            try await NearShareSender(link: link, identity: CDPIdentity(name: "Veylit Test Mac"), files: files) { _ in }.run(acceptTimeout: 5)
+            try await NearShareSender(link: link, identity: CDPIdentity(name: "Veylit Test Mac"), files: files) { _ in }.run(acceptTimeout: 5, authorize: { _ in })
         } catch { err = error }
         let secs = Date().timeIntervalSince(start), cpu = cpuSeconds() - cpu0
         sampler.cancel()
@@ -665,101 +687,6 @@ func testIsolated() async {
         check(ok && peak - base < 64, String(format: "%@: byte-identical, %.0f MB/s, sender CPU %.0f%% of one core, sender memory +%.0f MB", name, Double(size) / 1_048_576 / secs, cpu / secs * 100, peak - base) + (err.map { " — \($0)" } ?? ""))
         try? FileManager.default.removeItem(at: file)
         try? FileManager.default.removeItem(at: dst.appendingPathComponent(name))
-    }
-}
-
-// MARK: - Run
-
-if let i = CommandLine.arguments.firstIndex(of: "--simulate-pc") { runSimulatorChild(CommandLine.arguments[i + 1]) }
-let done = DispatchSemaphore(value: 0)
-Task {
-    // --only ahead (or wire, crypto, end, isolated, link, obex) runs one part by itself.
-    let only = CommandLine.arguments.firstIndex(of: "--only").map { CommandLine.arguments[$0 + 1] }
-    func on(_ part: String) -> Bool { only == nil || only == part }
-    if on("wire") { testWire() }
-    if on("crypto") { testCrypto() }
-    if on("ahead") { await testSendingAhead() }
-    if on("end") { await testEndToEnd() }
-    if on("isolated") { await testIsolated() }
-    if on("link") { await testLinkServer() }
-    if on("obex") { testOBEX() }
-    done.signal()
-}
-done.wait()
-try? FileManager.default.removeItem(at: tmp)
-print(failures == 0 ? "\nAll Drop tests passed." : "\n\(failures) Drop test(s) FAILED.")
-exit(failures == 0 ? 0 : 1)
-
-// MARK: - Download link server
-
-func rawHTTP(_ port: UInt16, _ request: String) -> String {
-    let fd = socket(AF_INET, SOCK_STREAM, 0); defer { close(fd) }
-    var a = sockaddr_in(); a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); a.sin_family = sa_family_t(AF_INET); a.sin_port = port.bigEndian
-    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr)
-    var tv = timeval(tv_sec: 3, tv_usec: 0); setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-    let ok = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 } }
-    guard ok else { return "REFUSED" }
-    _ = request.withCString { write(fd, $0, strlen($0)) }
-    var out = [UInt8](); var buf = [UInt8](repeating: 0, count: 65536)
-    while true { let n = read(fd, &buf, buf.count); if n <= 0 { break }; out += buf[0..<n] }
-    return String(decoding: out, as: UTF8.self)
-}
-
-func testLinkServer() async {
-    print("Download link")
-    let dir = tmp.appendingPathComponent("link"); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let a = makeFile("Présentation <final>.key", size: 2_000_000, in: dir), b = makeFile("big 1GB.bin", size: 1 << 30, in: dir)
-    let files = [try! DropSendFile(url: a, name: "Présentation <final>.key"), try! DropSendFile(url: b, name: "big 1GB.bin")]
-    let server = DropLinkServer()
-    var downloads = Set<Int>()
-    let lock = NSLock()
-    server.onEvent = { if case .downloaded(let i) = $0 { lock.lock(); downloads.insert(i); lock.unlock() } }
-    guard let url = try? await server.start(files: files, lifetime: 30, owner: "Eric's Mac", host: "127.0.0.1"), let port = url.port.map(UInt16.init) else { check(false, "link server starts"); return }
-    let token = url.pathComponents[1]
-    check(token.count == 22 && url.absoluteString.hasPrefix("http://127.0.0.1:"), "link has a 128-bit token (\(url.absoluteString.count) chars)")
-
-    let index = rawHTTP(port, "GET /\(token)/ HTTP/1.1\r\nHost: x\r\n\r\n")
-    check(index.hasPrefix("HTTP/1.1 200") && index.contains("Pr&#195;") == false && index.contains("Présentation &lt;final&gt;.key") && index.contains("Content-Security-Policy"), "index page lists files, HTML-escaped, with a CSP")
-    check(rawHTTP(port, "GET /AAAAAAAAAAAAAAAAAAAAAA/ HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 404"), "wrong token → 404")
-    check(rawHTTP(port, "GET /\(token)/../../../etc/passwd HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 404"), "path traversal → 404")
-    check(rawHTTP(port, "GET /\(token)/7/x HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 404"), "unknown file index → 404")
-    check(rawHTTP(port, "POST /\(token)/0/x HTTP/1.1\r\nContent-Length: 0\r\n\r\n").hasPrefix("HTTP/1.1 405"), "POST → 405")
-    let ranged = rawHTTP(port, "GET /\(token)/0/x HTTP/1.1\r\nRange: bytes=10-19\r\n\r\n")
-    check(ranged.hasPrefix("HTTP/1.1 206") && ranged.contains("Content-Range: bytes 10-19/2000000") && ranged.contains("Content-Length: 10"), "Range request → 206 with 10 bytes")
-    check(rawHTTP(port, "GET /\(token)/0/x HTTP/1.1\r\nRange: bytes=9999999-\r\n\r\n").hasPrefix("HTTP/1.1 416"), "range past the end → 416")
-    let head = rawHTTP(port, "HEAD /\(token)/0/x HTTP/1.1\r\n\r\n")
-    check(head.contains("filename*=UTF-8''Pr%C3%A9sentation%20%3Cfinal%3E.key") && head.contains("Content-Length: 2000000"), "Content-Disposition keeps the exact UTF-8 name")
-
-    for (i, f) in [a, b].enumerated() {
-        let dst = dir.appendingPathComponent("dl-\(i)")
-        let start = Date()
-        let ok: Bool = await withCheckedContinuation { c in
-            URLSession.shared.downloadTask(with: url.appendingPathComponent("\(i)/x")) { loc, resp, _ in
-                guard let loc, (resp as? HTTPURLResponse)?.statusCode == 200 else { c.resume(returning: false); return }
-                try? FileManager.default.moveItem(at: loc, to: dst); c.resume(returning: true)
-            }.resume()
-        }
-        let secs = Date().timeIntervalSince(start)
-        let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
-        check(ok && sha(f) == sha(dst), String(format: "browser-style download %d byte-identical (%.0f MB/s)", i, Double(size) / 1_048_576 / secs))
-    }
-    try? await Task.sleep(nanoseconds: 200_000_000)
-    check(downloads == [0, 1], "completed downloads are reported")
-    server.stop()
-    // The port takes a moment to close. Until then a visitor must get nothing at all.
-    let straightAway = rawHTTP(port, "GET /\(token)/ HTTP/1.1\r\n\r\n")
-    check(straightAway == "REFUSED" || straightAway.isEmpty, "stopping the link serves nothing more")
-    try? await Task.sleep(nanoseconds: 300_000_000)
-    check(rawHTTP(port, "GET /\(token)/ HTTP/1.1\r\n\r\n") == "REFUSED", "stopping the link closes the server")
-
-    // Expiry.
-    let s2 = DropLinkServer()
-    var ended = ""
-    s2.onEvent = { if case .ended(let why) = $0 { ended = why } }
-    if let u2 = try? await s2.start(files: [files[0]], lifetime: 1, owner: "Mac", host: "127.0.0.1") {
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        let r = rawHTTP(UInt16(u2.port!), "GET \(u2.path) HTTP/1.1\r\n\r\n")
-        check(!ended.isEmpty && !r.hasPrefix("HTTP/1.1 200"), "link expires and the server stops on its own")
     }
 }
 
@@ -774,7 +701,7 @@ final class MockOBEXServer: @unchecked Sendable {
     init() throws {
         let p = NWParameters.tcp; p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: p)
-        listener.newConnectionHandler = { [unowned self] c in c.start(queue: self.q); self.pump(c, []) }
+        listener.newConnectionHandler = { [weak self] c in guard let self else { return }; c.start(queue: self.q); self.pump(c, []) }
         let s = DispatchSemaphore(value: 0); listener.stateUpdateHandler = { if case .ready = $0 { s.signal() } }
         listener.start(queue: q); _ = s.wait(timeout: .now() + 3)
     }
@@ -846,3 +773,24 @@ func testOBEX() {
     }
     sem.wait()
 }
+
+// MARK: - Run
+
+if let i = CommandLine.arguments.firstIndex(of: "--simulate-pc") { runSimulatorChild(CommandLine.arguments[i + 1]) }
+let done = DispatchSemaphore(value: 0)
+Task {
+    // --only ahead (or wire, crypto, end, isolated, obex) runs one part by itself.
+    let only = CommandLine.arguments.firstIndex(of: "--only").map { CommandLine.arguments[$0 + 1] }
+    func on(_ part: String) -> Bool { only == nil || only == part }
+    if on("wire") { testWire() }
+    if on("crypto") { testCrypto() }
+    if on("ahead") { await testSendingAhead() }
+    if on("end") { await testEndToEnd() }
+    if on("isolated") { await testIsolated() }
+    if on("obex") { testOBEX() }
+    done.signal()
+}
+done.wait()
+try? FileManager.default.removeItem(at: tmp)
+print(failures == 0 ? "\nAll Drop tests passed." : "\n\(failures) Drop test(s) FAILED.")
+exit(failures == 0 ? 0 : 1)

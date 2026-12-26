@@ -9,7 +9,6 @@ extension DropModel {
     /// Height of the Drop card inside the expanded island.
     var cardHeight: CGFloat {
         if guide != nil { return 194 }
-        if link != nil { return 112 }
         if phoneInvite != nil { return 124 }
         let rows = min(transfers.count, 2)
         let picker = !staged.isEmpty || transfers.isEmpty
@@ -31,8 +30,6 @@ struct DropCard: View {
         VStack(spacing: Space.s) {
             if let trouble = m.guide {
                 DropGuide(trouble: trouble).transition(.materialize)
-            } else if let link = m.link {
-                LinkPanel(link: link).transition(.materialize)
             } else if let invite = m.phoneInvite {
                 PhonePanel(invite: invite).transition(.materialize)
             } else {
@@ -98,11 +95,9 @@ private struct DevicePicker: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 10) {
-                    if m.linkIsBest { LinkTile(armed: armed, best: true) }
                     ForEach(m.devices) { d in DeviceTile(device: d, armed: armed).transition(.scale(scale: 0.6).combined(with: .opacity)) }
                     ForEach(m.absentRemembered.prefix(m.devices.isEmpty ? 2 : 1)) { r in GhostTile(device: r, armed: armed) }
                     PhoneTile(armed: armed)
-                    if P.dropLink && !m.linkIsBest { LinkTile(armed: armed) }
                     if m.devices.isEmpty { SearchHint().padding(.leading, 4) }
                 }
                 .padding(.vertical, 2)
@@ -220,26 +215,6 @@ private struct PhoneTile: View {
     }
 }
 
-private struct LinkTile: View {
-    var armed: Bool
-    var best = false
-    var body: some View {
-        Button { DropModel.shared.shareLink() } label: {
-            VStack(spacing: 4) {
-                Image(systemName: "qrcode").font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44)
-                    .foregroundStyle(best ? Ink.drop : Color.primary).background(Circle().fill(best ? Ink.drop.opacity(0.18) : Ink.fill))
-                Text("Link").font(.system(size: 11, weight: .medium)).frame(height: 14)
-                Text(best ? "Fastest" : "Any browser").font(.system(size: 10, weight: best ? .semibold : .regular)).foregroundStyle(best ? Ink.drop : Ink.tertiary)
-            }
-            .frame(width: 92, height: 80, alignment: .top)
-            .opacity(armed ? 1 : 0.7)
-        }
-        .buttonStyle(HoverLiftStyle())
-        .disabled(!armed)
-        .help(best ? "Usually the quickest way for big files. Open the link in any browser on the other device, on the same network." : "Make a download link for a device on this network. Works in any browser, nothing to install.")
-    }
-}
-
 // MARK: - Transfers
 
 private struct TransferRow: View {
@@ -339,10 +314,6 @@ private struct TransferRow: View {
             HStack(spacing: 6) {
                 if t.phase == .waiting && t.waitingLong { helpChip("Help", t.method == .bluetoothPush ? .push : .declined) }
                 if t.phase == .sending && t.method == .bluetooth { helpChip("Speed Up", .slow) }
-                if t.phase == .sending && t.slowGoing {
-                    Button("Use Link") { m.switchToLink(t) }.buttonStyle(ChipButtonStyle()).fixedSize()
-                        .help("Stops this send and makes a download link for the same files, which is usually faster. Starts from the beginning.")
-                }
                 Button { m.cancel(t) } label: { Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold)) }
                     .buttonStyle(IconButtonStyle(size: 24, filled: true)).help("Cancel")
             }
@@ -393,49 +364,6 @@ private struct PhonePanel: View {
     }
 }
 
-// MARK: - Link
-
-private struct LinkPanel: View {
-    let link: DropLinkState
-    @State private var copied = false
-    var body: some View {
-        HStack(spacing: Space.l) {
-            Group {
-                if let qr = link.qr { Image(nsImage: qr).interpolation(.none).resizable() }
-                else { Image(systemName: "qrcode").font(.system(size: 40)) }
-            }
-            .frame(width: 84, height: 84)
-            .padding(6)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white))
-            .accessibilityLabel("QR code for the download link")
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Open this on the other device").font(.system(size: 14, weight: .semibold))
-                Text(link.url.absoluteString).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.secondary)
-                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                TimelineView(.periodic(from: .now, by: 15)) { ctx in
-                    let mins = max(0, Int(link.expires.timeIntervalSince(ctx.date) / 60) + 1)
-                    Text("\(link.names.count == 1 ? link.names[0] : "\(link.names.count) files") · \(DropFormat.bytes(link.bytes))"
-                         + (link.downloads > 0 ? " · downloaded \(link.downloads)×" : "") + " · \(mins) min left")
-                        .font(.system(size: 11)).foregroundStyle(Ink.tertiary).lineLimit(1).monospacedDigit()
-                }
-                HStack(spacing: 6) {
-                    Button(copied ? "Copied" : "Copy Link") {
-                        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(link.url.absoluteString, forType: .string)
-                        withAnimation(Motion.snappy) { copied = true }; haptic()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation(Motion.snappy) { copied = false } }
-                    }.buttonStyle(ChipButtonStyle(prominent: true, tint: Ink.drop))
-                    Button("Stop Sharing") { DropModel.shared.stopLink() }.buttonStyle(ChipButtonStyle())
-                    Spacer(minLength: 0)
-                    Image(systemName: "lock.open").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
-                        .help("Same-network link. Not encrypted on the network; only someone with the link can download, and it expires.")
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxHeight: .infinity)
-    }
-}
-
 // MARK: - Drag targets
 
 /// While files are dragged over the island: keep them on the Shelf, or send
@@ -478,7 +406,7 @@ struct IslandDropDelegate: DropDelegate {
         model.dropTargeted = true
         if P.drop {
             model.dragZone = zone(info)
-            DropModel.shared.beginDiscovery()
+            if P.dropAutoDiscover { DropModel.shared.beginDiscovery() }
             IslandController.shared?.expand(pinned: false)
         } else {
             IslandController.shared?.open(.shelf, pinned: false)
@@ -493,14 +421,14 @@ struct IslandDropDelegate: DropDelegate {
 
     func dropExited(info: DropInfo) {
         IslandModel.shared.dropTargeted = false
-        if P.drop { DropModel.shared.endDiscovery() }
+        if P.drop && P.dropAutoDiscover { DropModel.shared.endDiscovery() }
     }
 
     func performDrop(info: DropInfo) -> Bool {
         let model = IslandModel.shared
         let toDrop = P.drop && model.dragZone == .drop
         model.dropTargeted = false
-        if P.drop { DropModel.shared.endDiscovery() }
+        if P.drop && P.dropAutoDiscover { DropModel.shared.endDiscovery() }
         let providers = info.itemProviders(for: DroppedFiles.types), drag = NSPasteboard(name: .drag)
         if !toDrop {
             let ok = Activities.shared.accept(providers, pasteboard: drag)
@@ -524,9 +452,7 @@ struct IslandDropDelegate: DropDelegate {
 struct DropCompactLeading: View {
     var body: some View {
         let m = DropModel.shared
-        if m.link != nil && m.activeTransfer == nil {
-            Image(systemName: "qrcode").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Ink.drop)
-        } else if let t = m.activeTransfer {
+        if let t = m.activeTransfer {
             ZStack {
                 ProgressRing(progress: t.phase == .sending ? t.progress : 0, tint: Ink.drop, lineWidth: 2.2)
                 Image(systemName: "arrow.up").font(.system(size: 6.5, weight: .black)).foregroundStyle(Ink.drop)
@@ -549,8 +475,6 @@ struct DropCompactTrailing: View {
                 Image(systemName: "ellipsis").font(.system(size: 11, weight: .bold)).foregroundStyle(Ink.secondary)
                     .symbolEffect(.variableColor.iterative, options: .repeating)
             }
-        } else if let l = m.link {
-            Text(l.downloads > 0 ? "\(l.downloads)↓" : "Link").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.drop)
         }
     }
 }
@@ -573,15 +497,13 @@ struct DropPeekRow: View {
 // MARK: - Settings
 
 struct DropPane: View {
-    @AppStorage("dropEnabled") private var enabled = true
-    @AppStorage("dropAutoDiscover") private var autoDiscover = true
+    @AppStorage("dropEnabled") private var enabled = false
+    @AppStorage("dropAutoDiscover") private var autoDiscover = false
     @AppStorage("dropPreference") private var preference = DropPreference.automatic.rawValue
-    @AppStorage("dropBluetoothPush") private var push = true
-    @AppStorage("dropLink") private var linkOn = true
-    @AppStorage("dropLinkMinutes") private var minutes = 15
+    @AppStorage("dropBluetoothPush") private var push = false
     @AppStorage("dropNotify") private var notify = true
     @AppStorage("dropSendAhead") private var ahead = false
-    @AppStorage("dropKeepHistory") private var keepHistory = true
+    @AppStorage("dropKeepHistory") private var keepHistory = false
 
     var body: some View {
         let m = DropModel.shared
@@ -589,13 +511,18 @@ struct DropPane: View {
             Section { PaneHeader(pane: .drop, detail: "Send files to Windows PCs and Android phones with the sharing they already have: Nearby sharing and Quick Share. Nothing to install on the other device.") }
             Section {
                 Toggle("Veylit Drop", isOn: $enabled)
+                    .onChange(of: enabled) { _, on in m.configure(enabled: on) }
+                if m.storageBlocked {
+                    Text("Device records unavailable. Check Keychain access, then turn Drop off and on. Sending is paused.").foregroundStyle(.orange)
+                }
                 Toggle("Look for devices automatically", isOn: $autoDiscover).disabled(!enabled)
+                    .onChange(of: autoDiscover) { _, on in if !on { m.stopDiscovery() } }
                 Picker("Connect using", selection: $preference) {
                     ForEach(DropPreference.allCases) { Text($0.title).tag($0.rawValue) }
                 }.disabled(!enabled)
                 Toggle("Show when a send finishes", isOn: $notify).disabled(!enabled)
             } footer: {
-                Text("Veylit looks only while the Drop tab is open or files are being dragged. Automatic uses your network first and Bluetooth only when a PC can't be reached over it. Android phones always use your network.")
+                Text("With automatic discovery off, use Refresh or the Android QR button to look for devices. Automatic uses your network first and Bluetooth only when a PC can't be reached over it. Android phones always use your network.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             DropSetupSection()
@@ -612,15 +539,6 @@ struct DropPane: View {
                         Text("Slow (Bluetooth speed). The PC must open “Receive files” first.").font(.caption).foregroundStyle(.secondary)
                     }
                 }.disabled(!enabled)
-                Toggle(isOn: $linkOn) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Download links")
-                        Text("For any PC or phone on the same network. Opens in a browser.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.disabled(!enabled)
-                Picker("Links expire after", selection: $minutes) {
-                    Text("5 minutes").tag(5); Text("15 minutes").tag(15); Text("1 hour").tag(60)
-                }.disabled(!enabled || !linkOn)
             }
             Section {
                 if m.remembered.isEmpty { Text("Devices you send to appear here.").foregroundStyle(.secondary) }
@@ -643,7 +561,7 @@ struct DropPane: View {
                 if !m.remembered.isEmpty { Button("Forget All Devices…", role: .destructive) { m.forgetAll() } }
             } header: { Text("Remembered devices") }
             Section {
-                Toggle("Keep transfer history", isOn: $keepHistory)
+                Toggle("Keep encrypted transfer history", isOn: $keepHistory).onChange(of: keepHistory) { _, on in if !on { m.clearHistory() } }
                 if m.history.isEmpty { Text("Nothing sent yet.").foregroundStyle(.secondary) }
                 ForEach(m.history.prefix(12)) { h in
                     LabeledContent {
@@ -661,10 +579,9 @@ struct DropPane: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Nearby sharing and Quick Share are end-to-end encrypted. Files go straight to the other device; nothing is uploaded anywhere.", systemImage: "lock.fill")
-                    Label("Veylit makes a fresh device certificate each launch, so PCs can't track this Mac. It remembers each PC's ID to notice if it changes.", systemImage: "person.badge.shield.checkmark")
+                    Label("Nearby sharing asks before trusting a new PC. A changed identity blocks the transfer until you verify the PC and forget the old entry.", systemImage: "person.badge.shield.checkmark")
                     Label("Each code for a phone works for one send. When a phone asks before accepting, check that its PIN matches the one here.", systemImage: "qrcode")
-                    Label("Download links work only on your network, expire on their own and serve just the files you chose. They aren't encrypted on the network.", systemImage: "link")
-                    Label("No analytics. History stays on this Mac.", systemImage: "hand.raised.fill")
+                    Label("No analytics. Device records and optional history are encrypted on this Mac.", systemImage: "hand.raised.fill")
                 }
                 .font(.callout).foregroundStyle(.secondary)
             } header: { Text("Privacy & security") }
