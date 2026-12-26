@@ -1,4 +1,6 @@
-# Changelog
+# Upstream changelog
+
+Historical release notes for the original Veylit. See [the fork README](README.md) for the current installation and privacy settings.
 
 ## 2.5.0
 
